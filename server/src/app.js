@@ -14,6 +14,7 @@ import { readLocalFile, storageMode } from './storage.js';
 import { customerRouter } from './routes/customer.js';
 import { agentRouter } from './routes/agent.js';
 import { reviewerRouter } from './routes/reviewer.js';
+import { defenseRouter } from './routes/defense.js';
 
 const CLIENT_DIST = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'client', 'dist');
 
@@ -79,6 +80,7 @@ export function createApp() {
   app.use('/api/customer', customerRouter);
   app.use('/api/agent', agentRouter);
   app.use('/api/reviewer', reviewerRouter);
+  app.use('/api/defense', defenseRouter);
 
   app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found' }));
 
@@ -97,3 +99,4 @@ export function createApp() {
 
   return app;
 }
+ 

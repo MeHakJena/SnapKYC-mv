@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, fmtTime } from '../lib/api.js';
 import { ErrorBox, LoginForm, StaffBar, StatusBadge, Timeline, useStaffLogin } from '../components/common.jsx';
+import { DefenseAlertPanel } from '../components/DefenseAlertPanel.jsx';
 
 export default function Reviewer() {
   const { auth, login, logout } = useStaffLogin('reviewer');
@@ -87,6 +88,9 @@ function ReviewDetail({ auth, sessionId, onBack }) {
   const [reason, setReason] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [defenseEnabled, setDefenseEnabled] = useState(false);
+  const [defenseAlerts, setDefenseAlerts] = useState([]);
+  const [defenseReport, setDefenseReport] = useState(null);
   const viewedLogged = useRef(false);
 
   const load = useCallback(
@@ -95,7 +99,19 @@ function ReviewDetail({ auth, sessionId, onBack }) {
   );
   useEffect(() => {
     load();
-  }, [load]);
+    api('/api/defense/config')
+      .then((cfg) => {
+        if (!cfg?.enabled) return;
+        setDefenseEnabled(true);
+        api(`/api/defense/sessions/${sessionId}/report`, { token: auth.token })
+          .then((rep) => {
+            setDefenseReport(rep);
+            setDefenseAlerts(rep?.report?.alerts || []);
+          })
+          .catch(() => {});
+      })
+      .catch(() => {});
+  }, [load, sessionId, auth.token]);
 
   function onPlay() {
     if (viewedLogged.current) return;
@@ -136,6 +152,15 @@ function ReviewDetail({ auth, sessionId, onBack }) {
         )}
         <h3>Audit trail</h3>
         <Timeline events={s.events} />
+        {defenseEnabled && (
+          <DefenseAlertPanel
+            sessionId={sessionId}
+            staffToken={auth.token}
+            alerts={defenseAlerts}
+            onAlertsChange={setDefenseAlerts}
+            report={defenseReport}
+          />
+        )}
       </div>
 
       <div className="side">

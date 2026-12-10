@@ -8,6 +8,7 @@ import { STATUS, canRecommend } from '../rules.js';
 import { pickQuestions } from '../questions.js';
 import { saveFile, viewUrl } from '../storage.js';
 import { sessionForStaff, baseUrl } from './shared.js';
+import { finalizeSessionDefense } from '../defense/manager.js';
 
 export const agentRouter = Router();
 agentRouter.use(requireRole('agent'));
@@ -86,6 +87,9 @@ agentRouter.post('/sessions/:id/recording', loadOwnCall, upload.single('file'), 
     key,
     bytes: req.file.size,
     durationSec: Number(req.body?.durationSec) || null,
+  });
+  await finalizeSessionDefense(req.kyc.id, baseUrl(req)).catch((err) => {
+    console.warn('[defense] finalize on recording upload failed:', err.message);
   });
   res.json({ ok: true });
 });

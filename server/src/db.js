@@ -112,15 +112,90 @@ export async function initDb() {
       max: 5,
     });
     console.log(`[db] connecting to Postgres at ${pgConfig.host}:${pgConfig.port}/${pgConfig.database} as ${pgConfig.user}`);
+    for (const statement of SCHEMA) await pool.query(statement);
   } else {
     const { newDb } = await import('pg-mem');
     const mem = newDb();
     const { Pool } = mem.adapters.createPg();
     pool = new Pool();
     console.log('[db] DATABASE_URL not set, using in-memory database (data resets on restart)');
+    for (const statement of SCHEMA) await pool.query(statement);
+    for (const statement of MEM_DEFENSE_SCHEMA) await pool.query(statement);
   }
-  for (const statement of SCHEMA) await pool.query(statement);
 }
+
+// Local in-memory defense tables for tests & zero-setup dev.
+// Production Supabase Postgres uses server/migrations/001_defense_schema.sql (run explicitly).
+const MEM_DEFENSE_SCHEMA = [
+  `ALTER TABLE sessions ADD COLUMN IF NOT EXISTS defense_enabled BOOLEAN NOT NULL DEFAULT FALSE`,
+  `ALTER TABLE sessions ADD COLUMN IF NOT EXISTS join_nonce TEXT`,
+  `ALTER TABLE sessions ADD COLUMN IF NOT EXISTS join_nonce_expires_at TIMESTAMPTZ`,
+  `ALTER TABLE sessions ADD COLUMN IF NOT EXISTS join_nonce_used_at TIMESTAMPTZ`,
+  `ALTER TABLE sessions ADD COLUMN IF NOT EXISTS last_client_seq INTEGER NOT NULL DEFAULT 0`,
+  `CREATE TABLE IF NOT EXISTS defense_events (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    detector TEXT NOT NULL,
+    layer TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    version TEXT NOT NULL,
+    score DOUBLE PRECISION NOT NULL,
+    passed BOOLEAN NOT NULL,
+    severity TEXT,
+    reason_code TEXT NOT NULL,
+    message TEXT NOT NULL,
+    suggested_action TEXT,
+    evidence JSONB NOT NULL DEFAULT '{}'::jsonb,
+    timestamp_ms INTEGER NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  )`,
+  `CREATE TABLE IF NOT EXISTS alerts (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    severity TEXT NOT NULL,
+    layer TEXT NOT NULL,
+    detector TEXT NOT NULL,
+    reason_code TEXT NOT NULL,
+    message TEXT NOT NULL,
+    confidence DOUBLE PRECISION NOT NULL,
+    suggested_action TEXT,
+    evidence_thumbnail_key TEXT,
+    t_offset_ms INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open',
+    occurrence_count INTEGER NOT NULL DEFAULT 1,
+    last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  )`,
+  `CREATE TABLE IF NOT EXISTS officer_actions (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    alert_id TEXT NOT NULL REFERENCES alerts(id) ON DELETE CASCADE,
+    officer_id TEXT NOT NULL,
+    action TEXT NOT NULL,
+    reason TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  )`,
+  `CREATE TABLE IF NOT EXISTS challenges (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    type TEXT NOT NULL,
+    payload JSONB NOT NULL,
+    issued_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    expires_at TIMESTAMPTZ NOT NULL,
+    response JSONB,
+    result JSONB,
+    latency_ms INTEGER,
+    used BOOLEAN NOT NULL DEFAULT FALSE
+  )`,
+  `CREATE TABLE IF NOT EXISTS defense_reports (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+    report_json JSONB NOT NULL,
+    pdf_key TEXT,
+    sha256_hash TEXT NOT NULL,
+    generated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  )`,
+];
 
 export function query(text, params = []) {
   return pool.query(text, params);

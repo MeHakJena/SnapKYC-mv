@@ -5,8 +5,10 @@ import { initDb } from './db.js';
 import { createApp } from './app.js';
 import { attachSignaling } from './signaling.js';
 import { storageMode } from './storage.js';
+import { initDefense } from './defense/manager.js';
 
 await initDb();
+await initDefense();
 const server = http.createServer(createApp());
 attachSignaling(server);
 

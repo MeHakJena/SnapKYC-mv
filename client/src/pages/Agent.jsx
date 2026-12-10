@@ -5,6 +5,7 @@ import { api, fmtTime } from '../lib/api.js';
 import { getCamera, startCall, stopStream } from '../lib/call.js';
 import { startRecording, captureSnapshot } from '../lib/recorder.js';
 import { StreamVideo, ErrorBox, LoginForm, StaffBar, useStaffLogin, CallControlsBar, IncomingCallPopup, IconPhoneCall } from '../components/common.jsx';
+import { DefenseAlertPanel } from '../components/DefenseAlertPanel.jsx';
 
 export default function Agent() {
   const { auth, login, logout } = useStaffLogin('agent');
@@ -184,11 +185,24 @@ function CallConsole({ auth, sessionId, onDone }) {
   const [busy, setBusy] = useState('');
   const [asked, setAsked] = useState({});
   const [note, setNote] = useState('');
+  const [defenseEnabled, setDefenseEnabled] = useState(false);
+  const [defenseAlerts, setDefenseAlerts] = useState([]);
+  const [defenseReport, setDefenseReport] = useState(null);
 
   const remoteVideoRef = useRef(null);
   const localVideoRef = useRef(null);
   const callRef = useRef(null);
   const recorderRef = useRef(null);
+
+  const upsertDefenseAlert = useCallback((incoming) => {
+    setDefenseAlerts((prev) => {
+      const idx = prev.findIndex((a) => a.alertId === incoming.alertId);
+      if (idx === -1) return [incoming, ...prev];
+      const next = [...prev];
+      next[idx] = { ...next[idx], ...incoming };
+      return next;
+    });
+  }, []);
 
   const toggleMute = () => {
     if (!local) return;
@@ -225,8 +239,22 @@ function CallConsole({ auth, sessionId, onDone }) {
     let stream;
     (async () => {
       try {
+        const cfg = await api('/api/defense/config').catch(() => ({ enabled: false }));
+        if (!cancelled && cfg?.enabled) {
+          setDefenseEnabled(true);
+          api(`/api/defense/sessions/${sessionId}/alerts`, { token: auth.token })
+            .then((list) => !cancelled && Array.isArray(list) && setDefenseAlerts(list))
+            .catch(() => {});
+        }
         const s = await load();
-        if (s.recordingUrl) return; // call already finished, only the recommendation is left
+        if (s.recordingUrl) {
+          if (!cancelled && cfg?.enabled) {
+            api(`/api/defense/sessions/${sessionId}/report`, { token: auth.token })
+              .then((rep) => !cancelled && setDefenseReport(rep))
+              .catch(() => {});
+          }
+          return; // call already finished, only the recommendation is left
+        }
         stream = await getCamera();
         if (cancelled) return stopStream(stream);
         setLocal(stream);
@@ -239,6 +267,8 @@ function CallConsole({ auth, sessionId, onDone }) {
           onState: setState,
           onRoute: setRoute,
           onCustomerLeft: () => setCustomerLeft(true),
+          onDefenseAlert: upsertDefenseAlert,
+          onDefenseReport: setDefenseReport,
         });
       } catch (e) {
         setError(e.message);
@@ -250,7 +280,7 @@ function CallConsole({ auth, sessionId, onDone }) {
       callRef.current?.close();
       stopStream(stream);
     };
-  }, [sessionId, auth.token, load]);
+  }, [sessionId, auth.token, load, upsertDefenseAlert]);
 
   // Start recording automatically as soon as the customer's video is connected.
   useEffect(() => {
@@ -310,6 +340,11 @@ function CallConsole({ auth, sessionId, onDone }) {
       setRemote(null);
       setHasRecording(true);
       setCallEnded(true);
+      if (defenseEnabled) {
+        api(`/api/defense/sessions/${sessionId}/report`, { method: 'POST', token: auth.token })
+          .then(setDefenseReport)
+          .catch(() => {});
+      }
       await load();
     } catch (e) {
       setError(`Could not save the recording: ${e.message}`);
@@ -335,6 +370,11 @@ function CallConsole({ auth, sessionId, onDone }) {
       setLocal(null);
       setRemote(null);
       setCallEnded(true);
+      if (defenseEnabled) {
+        api(`/api/defense/sessions/${sessionId}/report`, { method: 'POST', token: auth.token })
+          .then(setDefenseReport)
+          .catch(() => {});
+      }
     }
   }
 
@@ -454,6 +494,15 @@ function CallConsole({ auth, sessionId, onDone }) {
       </div>
 
       <div className="side">
+        {defenseEnabled && (
+          <DefenseAlertPanel
+            sessionId={sessionId}
+            staffToken={auth.token}
+            alerts={defenseAlerts}
+            onAlertsChange={setDefenseAlerts}
+            report={defenseReport}
+          />
+        )}
         <div className="card">
           <h3>Customer details</h3>
           <div className="compare">

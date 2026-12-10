@@ -9,6 +9,7 @@ import { STATUS, isInIndia } from '../rules.js';
 import { config } from '../config.js';
 import { isValidDummyId, mockSnapkycResponse, verifySnapkycResponse } from '../mockSnapkyc.js';
 import { placeFromCoords } from '../geocode.js';
+import { defenseConfig } from '../../config/defense.config.js';
 
 export const customerRouter = Router();
 
@@ -51,6 +52,23 @@ customerRouter.post('/sessions', async (req, res) => {
   );
   await logEvent(id, 'customer', null, 'consent_given', { text: CONSENT_TEXT });
   await logEvent(id, 'customer', null, 'location_captured', { lat, lng, accuracy: location?.accuracy, inIndia, place });
+
+  if (config.defenseEnabled) {
+    const joinNonce = crypto.randomBytes(16).toString('hex');
+    const joinNonceExpiresAt = new Date(now.getTime() + defenseConfig.replay.joinNonceTtlMs);
+    await query(
+      `UPDATE sessions
+       SET defense_enabled = TRUE, join_nonce = $2, join_nonce_expires_at = $3, last_client_seq = 0
+       WHERE id = $1`,
+      [id, joinNonce, joinNonceExpiresAt]
+    );
+    return res.status(201).json({
+      sessionId: id,
+      secret,
+      joinNonce,
+      joinNonceExpiresAt: joinNonceExpiresAt.toISOString(),
+    });
+  }
 
   res.status(201).json({ sessionId: id, secret });
 });

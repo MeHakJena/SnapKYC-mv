@@ -6,6 +6,7 @@
 // 4. After that, video flows browser-to-browser, or via the TURN relay if a
 //    direct path is blocked. The server never sees the video.
 import { io } from 'socket.io-client';
+import { Room, RoomEvent } from 'livekit-client';
 import { api, API_BASE } from './api.js';
 
 export async function startCall({
@@ -18,12 +19,36 @@ export async function startCall({
   onCallEnded,
   onRoute,
   onCustomerLeft,
+  onDefenseAlert,
+  onDefenseReport,
+  onChallenge,
 }) {
+  const defenseCfg = await api('/api/defense/config').catch(() => ({ enabled: false, transport: 'p2p' }));
+  const socket = io(API_BASE || undefined, { auth: { sessionId, ...auth } });
+
+  socket.on('connect_error', (err) => onState(`error: ${err.message}`));
+  socket.on('call-ended', () => onCallEnded?.());
+  socket.on('customer-left', () => onCustomerLeft?.());
+  if (onDefenseAlert) socket.on('defense:alert', onDefenseAlert);
+  if (onDefenseReport) socket.on('defense:report', onDefenseReport);
+  if (onChallenge) socket.on('defense:challenge', onChallenge);
+
+  if (defenseCfg?.enabled && defenseCfg?.transport === 'livekit') {
+    return startLiveKitCall({
+      sessionId,
+      auth,
+      localStream,
+      socket,
+      onRemoteStream,
+      onState,
+      onRoute,
+    });
+  }
+
   const iceServers = await api(`/api/ice-servers?sessionId=${encodeURIComponent(sessionId)}`, {
     token: auth?.staffToken,
     secret: auth?.secret,
   });
-  const socket = io(API_BASE || undefined, { auth: { sessionId, ...auth } });
 
   let pc = null;
   let pendingCandidates = [];
@@ -86,7 +111,6 @@ export async function startCall({
   }
 
   socket.on('connect', () => onState('waiting'));
-  socket.on('connect_error', (err) => onState(`error: ${err.message}`));
 
   // Who is already in the room when we join, and who arrives later.
   socket.on('peers', (roles) => {
@@ -122,14 +146,71 @@ export async function startCall({
     }
   });
 
-  socket.on('call-ended', () => onCallEnded?.());
-  socket.on('customer-left', () => onCustomerLeft?.());
-
   return {
     endCall: () => socket.emit('call-ended'),
     leaveCall: () => socket.emit('customer-left'),
     close: () => {
       if (pc) pc.close();
+      socket.disconnect();
+    },
+  };
+}
+
+async function startLiveKitCall({ sessionId, auth, localStream, socket, onRemoteStream, onState, onRoute }) {
+  const { token, url } = await api(`/api/defense/sessions/${sessionId}/token`, {
+    method: 'POST',
+    token: auth?.staffToken,
+    secret: auth?.secret,
+  });
+
+  const room = new Room({ adaptiveStream: true, dynacast: true });
+  const remoteTracks = new Map();
+
+  function syncRemoteStream() {
+    const tracks = Array.from(remoteTracks.values());
+    if (tracks.length === 0) {
+      onRemoteStream(null);
+      return;
+    }
+    onRemoteStream(new MediaStream(tracks));
+    onState('connected');
+    onRoute?.('relay');
+  }
+
+  room.on(RoomEvent.TrackSubscribed, (track, _pub, participant) => {
+    if (participant?.identity?.startsWith('defense-worker')) return;
+    if (track.mediaStreamTrack) {
+      remoteTracks.set(track.sid, track.mediaStreamTrack);
+      syncRemoteStream();
+    }
+  });
+
+  room.on(RoomEvent.TrackUnsubscribed, (track) => {
+    remoteTracks.delete(track.sid);
+    syncRemoteStream();
+  });
+
+  room.on(RoomEvent.ParticipantDisconnected, (participant) => {
+    if (participant?.identity?.startsWith('defense-worker')) return;
+    remoteTracks.clear();
+    onRemoteStream(null);
+    onState('peer-left');
+  });
+
+  room.on(RoomEvent.Reconnecting, () => onState('connecting'));
+  room.on(RoomEvent.Disconnected, () => onState('peer-left'));
+
+  onState('waiting');
+  await room.connect(url, token);
+  for (const track of localStream.getTracks()) {
+    await room.localParticipant.publishTrack(track);
+  }
+
+  return {
+    endCall: () => socket.emit('call-ended'),
+    leaveCall: () => socket.emit('customer-left'),
+    close: () => {
+      room.disconnect().catch(() => {});
       socket.disconnect();
     },
   };

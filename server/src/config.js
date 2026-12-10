@@ -52,4 +52,12 @@ export const config = {
     username: process.env.TURN_USERNAME || '',
     credential: process.env.TURN_CREDENTIAL || '',
   },
+
+  // Real-time fraud-defense co-pilot layer (behind feature flag).
+  defenseEnabled: process.env.DEFENSE_LAYER_ENABLED === 'true',
+  livekit: {
+    url: process.env.LIVEKIT_URL || '',
+    apiKey: process.env.LIVEKIT_API_KEY || '',
+    apiSecret: process.env.LIVEKIT_API_SECRET || '',
+  },
 };

@@ -9,6 +9,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "livekit-client": "^2.26.2",
     "qrcode": "^1.5.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

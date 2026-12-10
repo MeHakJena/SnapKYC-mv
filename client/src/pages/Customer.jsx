@@ -33,6 +33,30 @@ export default function Customer() {
     }
   }, [saved]);
 
+  // Redeem single-use invite link (?sessionId=...&nonce=...) if opened via officer link.
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const inviteId = params.get('sessionId');
+    const inviteNonce = params.get('nonce');
+    if (!inviteId || !inviteNonce) return;
+
+    window.history.replaceState({}, '', window.location.pathname);
+    setStep('loading');
+    api(`/api/defense/sessions/${encodeURIComponent(inviteId)}/join`, {
+      method: 'POST',
+      body: { nonce: inviteNonce },
+    })
+      .then((res) => {
+        const nextSaved = { sessionId: res.sessionId, secret: res.secret, joinNonce: res.nonce };
+        store.set(KEY, nextSaved);
+        setSaved(nextSaved);
+      })
+      .catch((err) => {
+        setError(err.message);
+        setStep('consent');
+      });
+  }, []);
+
   // On load (or refresh of the page), resume where the customer left off.
   useEffect(() => {
     if (saved && step === 'loading') refresh().then((s) => s && setStep(stepFor(s.status)));
@@ -244,10 +268,12 @@ function CallStep({ saved, onFinished, onLeft, refresh }) {
   const [remote, setRemote] = useState(null);
   const [state, setState] = useState('starting');
   const [route, setRoute] = useState(null);
+  const [challengePrompt, setChallengePrompt] = useState(null);
   const [error, setError] = useState('');
   const [isMuted, setIsMuted] = useState(false);
   const [isVideoOff, setIsVideoOff] = useState(false);
   const callRef = useRef(null);
+  const seqRef = useRef(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -266,7 +292,30 @@ function CallStep({ saved, onFinished, onLeft, refresh }) {
           onState: setState,
           onRoute: setRoute,
           onCallEnded: () => onFinished(),
+          onChallenge: (ch) => {
+            // Customer UI shows ONLY a neutral prompt, never alerts or scores.
+            if (ch?.payload?.directions?.length) {
+              setChallengePrompt(`Please turn your head: ${ch.payload.directions.join(' → ')}`);
+            } else {
+              setChallengePrompt('Please follow the officer instructions.');
+            }
+          },
         });
+        const nonce = saved.joinNonce || saved.nonce;
+        if (nonce) {
+          seqRef.current += 1;
+          api(`/api/defense/sessions/${saved.sessionId}/events`, {
+            method: 'POST',
+            secret: saved.secret,
+            body: {
+              sessionId: saved.sessionId,
+              nonce,
+              seq: seqRef.current,
+              clientTs: Date.now(),
+              eventType: 'call_joined',
+            },
+          }).catch(() => {});
+        }
       } catch (err) {
         setError(err.message);
       }
@@ -334,6 +383,7 @@ function CallStep({ saved, onFinished, onLeft, refresh }) {
         <span className="badge badge-in_call">V-CIP Session</span>
       </div>
       <ErrorBox error={error} />
+      {challengePrompt && <div className="alert alert-ok">{challengePrompt}</div>}
       <div className={`status-line ${state === 'connected' ? 'ok' : ''}`}>
         {state === 'connected' && <span className="rec-dot" />} {message}
       </div>
