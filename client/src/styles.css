@@ -291,9 +291,19 @@ video.recording { width: 100%; border-radius: 10px; background: #000; margin-bot
   color: #fff;
 }
 .control-btn.btn-snapshot {
-  background: rgba(37, 99, 235, 0.35);
-  border-color: rgba(59, 130, 246, 0.6);
-  color: #93c5fd;
+  background: rgba(37, 99, 235, 0.45);
+  border-color: rgba(59, 130, 246, 0.7);
+  color: #eff6ff;
+  width: auto;
+  border-radius: 24px;
+  padding: 0 14px;
+  gap: 6px;
+  flex-direction: row;
+  font-weight: 600;
+  font-size: 0.84rem;
+}
+.control-btn.btn-snapshot .control-btn-label {
+  display: inline;
 }
 .control-btn.btn-hangup {
   background: #dc2626;

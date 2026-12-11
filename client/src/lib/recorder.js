@@ -76,10 +76,12 @@ export function startRecording({ remoteVideo, localVideo, remoteStream, localStr
 
 // A still JPEG of the customer's face from the live video.
 export function captureSnapshot(video) {
+  if (!video || !video.videoWidth) {
+    return Promise.reject(new Error('Customer video is not showing yet — wait for their camera feed to appear'));
+  }
   const canvas = document.createElement('canvas');
   canvas.width = video.videoWidth;
   canvas.height = video.videoHeight;
-  if (!canvas.width) return Promise.reject(new Error('Video is not showing yet'));
   canvas.getContext('2d').drawImage(video, 0, 0);
   return new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.9));
 }

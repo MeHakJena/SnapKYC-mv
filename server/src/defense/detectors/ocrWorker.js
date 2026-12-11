@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 if (!isMainThread) {
   (async () => {
     const { createWorker } = await import('tesseract.js');
-    const worker = await createWorker('eng');
+    const worker = await createWorker('eng', 1, { cachePath: '/tmp' });
     try {
       const result = await worker.recognize(Buffer.from(workerData.imageBuffer));
       parentPort.postMessage({ ok: true, text: result?.data?.text || '' });

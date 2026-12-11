@@ -23,8 +23,14 @@ export function createDocOcrDetector({ ocrFn = runOcrInWorker } = {}) {
 
       const timestampMs = sample.timestampMs || 0;
       let rawText = sample.data?.rawText ?? null;
+      let ocrError = null;
       if (rawText === null && sample.data?.imageBuffer) {
-        rawText = await ocrFn(sample.data.imageBuffer, cfg.ocrTimeoutMs);
+        try {
+          rawText = await ocrFn(sample.data.imageBuffer, cfg.ocrTimeoutMs);
+        } catch (err) {
+          ocrError = err.message;
+          rawText = '';
+        }
       }
 
       const fields = extractIdFieldsFromText(rawText || '');
@@ -41,6 +47,7 @@ export function createDocOcrDetector({ ocrFn = runOcrInWorker } = {}) {
         dob: fields.dob,
         name: fields.name,
         checks,
+        ...(ocrError ? { ocrError } : {}),
       };
 
       // Invalid full Aadhaar checksum
@@ -99,7 +106,11 @@ export function createDocOcrDetector({ ocrFn = runOcrInWorker } = {}) {
         passed: true,
         severity: null,
         reasonCode: 'DOC_OCR_OK',
-        message: fields.docType === 'unknown' ? 'ID captured (no machine-readable ID number found)' : `${fields.docType.toUpperCase()} format validated`,
+        message: ocrError
+          ? `ID captured (OCR skipped: ${ocrError})`
+          : fields.docType === 'unknown'
+          ? 'ID captured (no machine-readable ID number found)'
+          : `${fields.docType.toUpperCase()} format validated`,
         suggestedAction: null,
         evidence,
         timestampMs,

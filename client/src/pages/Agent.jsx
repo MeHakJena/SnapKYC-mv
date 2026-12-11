@@ -493,7 +493,7 @@ function CallConsole({ auth, sessionId, onDone }) {
                 onTakeSnapshot={takeSnapshot}
                 snapshotUrl={snapshotUrl}
                 busySnapshot={busy === 'snapshot'}
-                snapshotDisabled={!remote || state !== 'connected'}
+                snapshotDisabled={!remote}
                 state={state}
                 recording={recording}
                 route={route}
@@ -531,7 +531,8 @@ function CallConsole({ auth, sessionId, onDone }) {
             canTriggerChallenge={callLive && state === 'connected'}
             challengeStatus={challengeStatus}
             onChallengeIssued={setChallengeStatus}
-            onCaptureId={callLive && state === 'connected' ? captureIdDocument : null}
+            onCaptureId={callLive ? captureIdDocument : null}
+            captureDisabled={!remote}
             idCaptureResult={idCaptureResult}
           />
         )}

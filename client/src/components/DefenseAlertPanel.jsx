@@ -26,6 +26,7 @@ export function DefenseAlertPanel({
   challengeStatus = null,
   onChallengeIssued,
   onCaptureId = null,
+  captureDisabled = false,
   idCaptureResult = null,
 }) {
   const [dismissingId, setDismissingId] = useState(null);
@@ -119,7 +120,8 @@ export function DefenseAlertPanel({
               <button
                 type="button"
                 className="btn small"
-                disabled={busyCapture}
+                disabled={captureDisabled || busyCapture}
+                title={captureDisabled ? 'Wait for customer video to appear' : 'Capture customer ID card frame for OCR and 1:1 face match'}
                 onClick={handleCaptureIdClick}
               >
                 {busyCapture ? 'Capturing ID…' : 'Capture ID'}

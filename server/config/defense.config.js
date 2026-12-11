@@ -99,7 +99,7 @@ export const defenseConfig = {
     },
 
     docOcr: {
-      ocrTimeoutMs: 12000,
+      ocrTimeoutMs: 25000,
       invalidFormatScore: 0.85,
       maskedAadhaarScore: 0.15, // informational/warning note, masked Aadhaar is valid per RBI V-CIP
     },
