@@ -23,7 +23,7 @@ export async function api(path, { method = 'GET', body, token, secret, form } = 
   if (!res.ok) {
     const fallback =
       res.status === 429
-        ? 'Rate limited by server proxy (429). Pausing background refresh for 30s — please wait a moment.'
+        ? 'Blocked or rate-limited by hosting proxy (429). Close extra tabs, wait ~30s, then reload the page once.'
         : `Request failed (${res.status})`;
     const err = new Error(data.error || fallback);
     err.status = res.status;

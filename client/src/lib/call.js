@@ -29,6 +29,10 @@ export async function startCall({
   const socket = io(API_BASE || undefined, {
     auth: { sessionId, ...auth },
     autoConnect: false,
+    transports: ['websocket', 'polling'],
+    reconnectionDelay: 5000,
+    reconnectionDelayMax: 30000,
+    reconnectionAttempts: 6,
   });
 
   socket.on('connect_error', (err) => onState(`error: ${err.message}`));
