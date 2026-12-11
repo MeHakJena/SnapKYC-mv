@@ -132,6 +132,31 @@ const MEM_DEFENSE_SCHEMA = [
   `ALTER TABLE sessions ADD COLUMN IF NOT EXISTS join_nonce_expires_at TIMESTAMPTZ`,
   `ALTER TABLE sessions ADD COLUMN IF NOT EXISTS join_nonce_used_at TIMESTAMPTZ`,
   `ALTER TABLE sessions ADD COLUMN IF NOT EXISTS last_client_seq INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE sessions ADD COLUMN IF NOT EXISTS id_document_key TEXT`,
+  `CREATE TABLE IF NOT EXISTS document_checks (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    doc_type TEXT NOT NULL,
+    document_key TEXT,
+    ocr_fields JSONB NOT NULL DEFAULT '{}'::jsonb,
+    checks JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  )`,
+  `CREATE TABLE IF NOT EXISTS face_embeddings (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    source TEXT NOT NULL,
+    embedding JSONB NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  )`,
+  `CREATE TABLE IF NOT EXISTS fraud_watchlist (
+    id TEXT PRIMARY KEY,
+    label TEXT NOT NULL,
+    id_hash TEXT,
+    embedding JSONB,
+    reason TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  )`,
   `CREATE TABLE IF NOT EXISTS defense_events (
     id TEXT PRIMARY KEY,
     session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,

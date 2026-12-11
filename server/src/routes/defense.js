@@ -7,11 +7,13 @@
 //   { sessionId, nonce, seq, clientTs } replay protection on the server.
 // - Officer-only routes (agent/reviewer JWT required): alerts, alert actions, challenges, reports.
 import { Router } from 'express';
+import multer from 'multer';
 import { config } from '../config.js';
 import { getSession, query } from '../db.js';
 import { customerOwnsSession, verifyStaffToken } from '../auth.js';
 import { STATUS } from '../rules.js';
 import { baseUrl } from './shared.js';
+import { viewUrl } from '../storage.js';
 import { createLiveKitToken, isLiveKitConfigured } from '../defense/livekitWorker.js';
 import {
   ensureSessionDefense,
@@ -26,6 +28,7 @@ import {
 import { issueChallenge, submitChallengeResponse } from '../defense/challenges.js';
 
 export const defenseRouter = Router();
+const uploadDoc = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } });
 
 function requireStaff(req, res, next) {
   const header = req.headers.authorization || '';
@@ -151,16 +154,14 @@ defenseRouter.post('/sessions/:id/token', async (req, res) => {
 
 defenseRouter.post('/sessions/:id/metadata', requireCustomerReplayGuard, async (req, res) => {
   const metadata = req.body?.metadata || {};
-  await getDefenseStore().saveDefenseEvent(req.params.id, 'injection', 'live', {
-    detector: 'client_metadata_ingest',
-    version: '1.0.0',
-    score: 0,
-    passed: true,
-    severity: null,
-    reasonCode: 'METADATA_RECEIVED',
-    message: 'Raw browser metadata received',
-    suggestedAction: null,
-    evidence: { seq: req.replayMeta.seq, clientTs: req.replayMeta.clientTs, metadata },
+  const entry = await ensureSessionDefense(req.params.id, {
+    agentId: req.defenseSession.agent_id,
+    baseUrl: baseUrl(req),
+  });
+  await entry.pipeline.evaluateJoin({
+    metadata,
+    ip: req.ip,
+    sessionRow: req.defenseSession,
     timestampMs: Math.max(0, Date.now() - new Date(req.defenseSession.created_at).getTime()),
   });
   res.json({ ok: true, seq: req.replayMeta.seq });
@@ -168,23 +169,36 @@ defenseRouter.post('/sessions/:id/metadata', requireCustomerReplayGuard, async (
 
 defenseRouter.post('/sessions/:id/events', requireCustomerReplayGuard, async (req, res) => {
   const eventType = String(req.body?.eventType || 'client_event').slice(0, 80);
-  await getDefenseStore().saveDefenseEvent(req.params.id, 'context', 'live', {
-    detector: 'client_event_ingest',
-    version: '1.0.0',
-    score: 0,
-    passed: true,
-    severity: null,
-    reasonCode: 'CLIENT_EVENT_RECEIVED',
-    message: `Client event: ${eventType}`,
-    suggestedAction: null,
-    evidence: {
-      seq: req.replayMeta.seq,
-      clientTs: req.replayMeta.clientTs,
-      eventType,
-      payload: req.body?.payload || {},
-    },
-    timestampMs: Math.max(0, Date.now() - new Date(req.defenseSession.created_at).getTime()),
-  });
+  const timestampMs = Math.max(0, Date.now() - new Date(req.defenseSession.created_at).getTime());
+
+  if (eventType === 'webrtc_stats') {
+    const entry = await ensureSessionDefense(req.params.id, {
+      agentId: req.defenseSession.agent_id,
+      baseUrl: baseUrl(req),
+    });
+    await entry.pipeline.evaluateStats({
+      stats: req.body?.payload || {},
+      timestampMs,
+    });
+  } else {
+    await getDefenseStore().saveDefenseEvent(req.params.id, 'context', 'live', {
+      detector: 'client_event_ingest',
+      version: '1.0.0',
+      score: 0,
+      passed: true,
+      severity: null,
+      reasonCode: 'CLIENT_EVENT_RECEIVED',
+      message: `Client event: ${eventType}`,
+      suggestedAction: null,
+      evidence: {
+        seq: req.replayMeta.seq,
+        clientTs: req.replayMeta.clientTs,
+        eventType,
+        payload: req.body?.payload || {},
+      },
+      timestampMs,
+    });
+  }
   res.json({ ok: true, seq: req.replayMeta.seq });
 });
 
@@ -208,7 +222,7 @@ defenseRouter.post('/sessions/:id/challenges', requireStaff, async (req, res) =>
   const session = await getSession(req.params.id);
   if (!session) return res.status(404).json({ error: 'Session not found' });
   const type = String(req.body?.type || 'head_pose');
-  const challenge = await issueChallenge(session.id, { type });
+  const challenge = await issueChallenge(session.id, { type, baseUrl: baseUrl(req) });
   res.status(201).json(challenge);
 });
 
@@ -216,6 +230,72 @@ defenseRouter.get('/sessions/:id/alerts', requireStaff, async (req, res) => {
   if (!config.defenseEnabled) return res.json([]);
   const alerts = await getDefenseStore().listAlerts(req.params.id, baseUrl(req));
   res.json(alerts);
+});
+
+// Phase 3: Officer clicks "Capture ID" during the call -> OCR + format check + 1:1 face match.
+defenseRouter.post(
+  '/sessions/:id/capture-id',
+  requireStaff,
+  uploadDoc.fields([
+    { name: 'file', maxCount: 1 },
+    { name: 'liveFile', maxCount: 1 },
+  ]),
+  async (req, res) => {
+    if (!config.defenseEnabled) return res.status(404).json({ error: 'Defense layer is disabled' });
+    const session = await getSession(req.params.id);
+    if (!session) return res.status(404).json({ error: 'Session not found' });
+
+    const imageBuffer = req.files?.file?.[0]?.buffer || null;
+    const liveImageBuffer = req.files?.liveFile?.[0]?.buffer || null;
+    const rawText = req.body?.rawText ?? null;
+    const claimedPan = req.body?.claimedPan ?? null;
+
+    if (!imageBuffer && rawText === null) {
+      return res.status(400).json({ error: 'Provide an ID image file or rawText' });
+    }
+
+    const entry = await ensureSessionDefense(session.id, { agentId: session.agent_id, baseUrl: baseUrl(req) });
+    const out = await entry.pipeline.captureAndVerifyDocument({
+      imageBuffer,
+      rawText,
+      claimedPan,
+      liveImageBuffer,
+      sessionRow: session,
+    });
+
+    res.json({
+      ok: true,
+      idDocumentUrl: out.documentKey ? await viewUrl(out.documentKey, baseUrl(req)) : null,
+      results: out.results,
+    });
+  }
+);
+
+// Phase 3: Aadhaar Secure-QR / Offline eKYC XML check (STUB interface).
+defenseRouter.post('/sessions/:id/ekyc-check', requireStaff, async (req, res) => {
+  if (!config.defenseEnabled) return res.status(404).json({ error: 'Defense layer is disabled' });
+  const session = await getSession(req.params.id);
+  if (!session) return res.status(404).json({ error: 'Session not found' });
+  const entry = await ensureSessionDefense(session.id, { agentId: session.agent_id, baseUrl: baseUrl(req) });
+  const result = await entry.pipeline.verifyEkycArtifact({
+    xml: req.body?.xml,
+    qrPayload: req.body?.qrPayload,
+  });
+  res.json({ ok: true, result });
+});
+
+// Phase 3: Officer-only fraud watchlist management (for 1:N dedupe / watchlist hits).
+defenseRouter.get('/watchlist', requireStaff, async (_req, res) => {
+  if (!config.defenseEnabled) return res.json([]);
+  res.json(await getDefenseStore().listWatchlist());
+});
+
+defenseRouter.post('/watchlist', requireStaff, async (req, res) => {
+  if (!config.defenseEnabled) return res.status(404).json({ error: 'Defense layer is disabled' });
+  const { label, reason, embedding, idHash } = req.body || {};
+  if (!label || !reason) return res.status(400).json({ error: 'label and reason are required' });
+  const entry = await getDefenseStore().addWatchlistEntry({ label, reason, embedding, idHash });
+  res.status(201).json(entry);
 });
 
 defenseRouter.post('/alerts/:alertId/action', requireStaff, async (req, res) => {

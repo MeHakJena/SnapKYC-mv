@@ -191,6 +191,101 @@ export function createDefenseStore(deps = {}) {
     return rows;
   }
 
+  async function saveIdDocumentFile(sessionId, jpegBuffer) {
+    if (!jpegBuffer) return null;
+    const key = `${sessionId}/id-doc-${Date.now()}-${crypto.randomInt(1000, 9999)}.jpg`;
+    await saveFile(key, jpegBuffer, 'image/jpeg');
+    await query('UPDATE sessions SET id_document_key = $2, updated_at = $3 WHERE id = $1', [
+      sessionId,
+      key,
+      new Date(),
+    ]);
+    return key;
+  }
+
+  async function saveDocumentCheck({ sessionId, docType, documentKey = null, ocrFields = {}, checks = {} }) {
+    const id = crypto.randomUUID();
+    await query(
+      `INSERT INTO document_checks (id, session_id, doc_type, document_key, ocr_fields, checks, created_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+      [id, sessionId, docType || 'unknown', documentKey, JSON.stringify(ocrFields), JSON.stringify(checks), new Date()]
+    );
+    return id;
+  }
+
+  async function listDocumentChecks(sessionId, baseUrl = '') {
+    const { rows } = await query(
+      `SELECT id, doc_type, document_key, ocr_fields, checks, created_at
+       FROM document_checks WHERE session_id = $1 ORDER BY created_at DESC`,
+      [sessionId]
+    );
+    return Promise.all(
+      rows.map(async (r) => ({
+        id: r.id,
+        docType: r.doc_type,
+        documentUrl: r.document_key ? await viewUrl(r.document_key, baseUrl) : null,
+        ocrFields: typeof r.ocr_fields === 'string' ? JSON.parse(r.ocr_fields) : r.ocr_fields,
+        checks: typeof r.checks === 'string' ? JSON.parse(r.checks) : r.checks,
+        createdAt: r.created_at,
+      }))
+    );
+  }
+
+  async function saveFaceEmbedding({ sessionId, source, embedding }) {
+    if (!Array.isArray(embedding) || !embedding.length) return null;
+    const id = crypto.randomUUID();
+    await query(
+      `INSERT INTO face_embeddings (id, session_id, source, embedding, created_at)
+       VALUES ($1,$2,$3,$4,$5)`,
+      [id, sessionId, source, JSON.stringify(embedding), new Date()]
+    );
+    return id;
+  }
+
+  async function listSessionEmbeddings(sessionId) {
+    const { rows } = await query(
+      `SELECT id, source, embedding, created_at FROM face_embeddings WHERE session_id = $1 ORDER BY created_at DESC`,
+      [sessionId]
+    );
+    return rows.map((r) => ({
+      ...r,
+      embedding: typeof r.embedding === 'string' ? JSON.parse(r.embedding) : r.embedding,
+    }));
+  }
+
+  async function listPriorLiveEmbeddings(excludeSessionId) {
+    const { rows } = await query(
+      `SELECT session_id, embedding FROM face_embeddings
+       WHERE source = 'live' AND session_id <> $1
+       ORDER BY created_at DESC LIMIT 200`,
+      [excludeSessionId]
+    );
+    return rows.map((r) => ({
+      session_id: r.session_id,
+      embedding: typeof r.embedding === 'string' ? JSON.parse(r.embedding) : r.embedding,
+    }));
+  }
+
+  async function addWatchlistEntry({ label, idHash = null, embedding = null, reason }) {
+    const id = crypto.randomUUID();
+    await query(
+      `INSERT INTO fraud_watchlist (id, label, id_hash, embedding, reason, created_at)
+       VALUES ($1,$2,$3,$4,$5,$6)`,
+      [id, label, idHash, embedding ? JSON.stringify(embedding) : null, reason, new Date()]
+    );
+    return { id, label, reason };
+  }
+
+  async function listWatchlist() {
+    const { rows } = await query(
+      `SELECT id, label, id_hash, embedding, reason, created_at FROM fraud_watchlist ORDER BY created_at DESC LIMIT 200`
+    );
+    return rows.map((r) => ({
+      ...r,
+      embedding: typeof r.embedding === 'string' ? JSON.parse(r.embedding) : r.embedding,
+    }));
+  }
+
   async function recordOfficerAction({ sessionId, alertId, officerId, action, reason = '' }) {
     if (!['acknowledge', 'dismiss'].includes(action)) {
       throw new Error('Action must be acknowledge or dismiss');
@@ -222,10 +317,11 @@ export function createDefenseStore(deps = {}) {
     const session = await getSession(sessionId);
     if (!session) return null;
 
-    const [events, alerts, officerActions] = await Promise.all([
+    const [events, alerts, officerActions, documentChecks] = await Promise.all([
       listDefenseEvents(sessionId),
       listAlerts(sessionId, baseUrl),
       listOfficerActions(sessionId),
+      listDocumentChecks(sessionId, baseUrl),
     ]);
 
     let maxSeverity = 'none';
@@ -236,7 +332,7 @@ export function createDefenseStore(deps = {}) {
     }
 
     const reportJson = {
-      schemaVersion: '1.0.0-phase1',
+      schemaVersion: '1.0.0-phase3',
       sessionId,
       generatedAt: new Date().toISOString(),
       sessionInfo: {
@@ -247,6 +343,7 @@ export function createDefenseStore(deps = {}) {
         idLast4: session.id_last4,
         inIndia: session.in_india,
         locationPlace: session.location_place || null,
+        idDocumentUrl: session.id_document_key ? await viewUrl(session.id_document_key, baseUrl) : null,
         createdAt: session.created_at,
       },
       summary: {
@@ -254,10 +351,12 @@ export function createDefenseStore(deps = {}) {
         flaggedEvents: events.filter((e) => !e.passed).length,
         alertsCount: alerts.length,
         openAlerts: alerts.filter((a) => a.status === 'open').length,
+        documentChecksCount: documentChecks.length,
         maxSeverity,
       },
       alerts,
       officerActions,
+      documentChecks,
       events,
     };
 
@@ -307,6 +406,14 @@ export function createDefenseStore(deps = {}) {
     listAlerts,
     listDefenseEvents,
     listOfficerActions,
+    saveIdDocumentFile,
+    saveDocumentCheck,
+    listDocumentChecks,
+    saveFaceEmbedding,
+    listSessionEmbeddings,
+    listPriorLiveEmbeddings,
+    addWatchlistEntry,
+    listWatchlist,
     recordOfficerAction,
     buildAndSaveReportSkeleton,
     getReport,

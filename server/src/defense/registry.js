@@ -1,5 +1,5 @@
 // Registry for pluggable defense detectors.
-// Keeps detection uniform across live, post-call, and metadata checks.
+// Supports frame detectors ("live"), join metadata/context checks, and stats stream checks.
 
 /** @typedef {import('./types.js').Detector} Detector */
 /** @typedef {import('./types.js').SessionContext} SessionContext */
@@ -20,24 +20,32 @@ export class DetectorRegistry {
   }
 
   /** @param {"live"|"post_call"|"both"} mode */
-  list(mode = null) {
+  list(mode = null, sampleKind = null) {
     const all = Array.from(this.detectors.values());
-    if (!mode) return all;
-    return all.filter((d) => d.mode === mode || d.mode === 'both');
+    return all.filter((d) => {
+      const modeOk = !mode || d.mode === mode || d.mode === 'both';
+      const kindOk = !sampleKind || !d.sampleKinds || d.sampleKinds.includes(sampleKind);
+      return modeOk && kindOk;
+    });
   }
 
   /**
-   * Run all live frame detectors sequentially (predictable memory footprint).
+   * Run all matching live detectors for a sample sequentially.
    * @param {SessionContext} ctx
-   * @param {import('./types.js').FrameSample} sample
+   * @param {any} sample
    * @returns {Promise<Array<{ detector: Detector, result: DetectorResult }>>}
    */
-  async runLiveFrame(ctx, sample) {
+  async runForSample(ctx, sample) {
     const out = [];
-    for (const detector of this.list('live')) {
+    for (const detector of this.list('live', sample.kind)) {
       const result = await detector.analyze(ctx, sample);
       if (result) out.push({ detector, result });
     }
     return out;
+  }
+
+  /** Backwards-compatible helper for Phase 1 callers. */
+  runLiveFrame(ctx, sample) {
+    return this.runForSample(ctx, sample);
   }
 }

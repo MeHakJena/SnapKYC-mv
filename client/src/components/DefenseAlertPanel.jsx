@@ -16,10 +16,23 @@ function formatOffset(ms) {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
-export function DefenseAlertPanel({ sessionId, staffToken, alerts, onAlertsChange, report }) {
+export function DefenseAlertPanel({
+  sessionId,
+  staffToken,
+  alerts,
+  onAlertsChange,
+  report,
+  canTriggerChallenge = false,
+  challengeStatus = null,
+  onChallengeIssued,
+  onCaptureId = null,
+  idCaptureResult = null,
+}) {
   const [dismissingId, setDismissingId] = useState(null);
   const [reason, setReason] = useState('');
   const [busyId, setBusyId] = useState(null);
+  const [busyChallenge, setBusyChallenge] = useState(false);
+  const [busyCapture, setBusyCapture] = useState(false);
   const [error, setError] = useState('');
   const [showJson, setShowJson] = useState(false);
 
@@ -28,6 +41,36 @@ export function DefenseAlertPanel({ sessionId, staffToken, alerts, onAlertsChang
     if (a.status === 'dismissed') continue;
     if ((SEVERITY_RANK[a.severity] || 0) > SEVERITY_RANK[maxSeverity]) {
       maxSeverity = a.severity;
+    }
+  }
+
+  async function triggerHeadPose() {
+    setBusyChallenge(true);
+    setError('');
+    try {
+      const ch = await api(`/api/defense/sessions/${sessionId}/challenges`, {
+        method: 'POST',
+        token: staffToken,
+        body: { type: 'head_pose' },
+      });
+      onChallengeIssued?.(ch);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusyChallenge(false);
+    }
+  }
+
+  async function handleCaptureIdClick() {
+    if (!onCaptureId) return;
+    setBusyCapture(true);
+    setError('');
+    try {
+      await onCaptureId();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusyCapture(false);
     }
   }
 
@@ -58,6 +101,78 @@ export function DefenseAlertPanel({ sessionId, staffToken, alerts, onAlertsChang
         <h3>Fraud-Defense Co-pilot</h3>
         <span className={`risk-meter risk-${maxSeverity}`}>{RISK_LABEL[maxSeverity]}</span>
       </div>
+
+      {(canTriggerChallenge || onCaptureId) && (
+        <div className="defense-challenge-bar">
+          <div className="defense-challenge-actions">
+            {canTriggerChallenge && (
+              <button
+                type="button"
+                className="btn small primary"
+                disabled={busyChallenge}
+                onClick={triggerHeadPose}
+              >
+                {busyChallenge ? 'Sending…' : 'Trigger Head-Pose Challenge'}
+              </button>
+            )}
+            {onCaptureId && (
+              <button
+                type="button"
+                className="btn small"
+                disabled={busyCapture}
+                onClick={handleCaptureIdClick}
+              >
+                {busyCapture ? 'Capturing ID…' : 'Capture ID'}
+              </button>
+            )}
+          </div>
+          {challengeStatus && (
+            <div className="muted small" style={{ marginTop: 6 }}>
+              {challengeStatus.passed === true && (
+                <span className="badge badge-approved">
+                  Head-pose passed ({(challengeStatus.latencyMs / 1000).toFixed(1)}s)
+                </span>
+              )}
+              {challengeStatus.passed === false && (
+                <span className="badge badge-rejected">
+                  Head-pose failed ({challengeStatus.reason})
+                </span>
+              )}
+              {challengeStatus.passed == null && challengeStatus.payload?.directions && (
+                <span>
+                  Prompt sent: <strong>{challengeStatus.payload.directions.join(' → ')}</strong>
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {idCaptureResult && (
+        <div className="defense-id-capture">
+          <div className="row between">
+            <strong>Captured ID Check</strong>
+            {idCaptureResult.idDocumentUrl && (
+              <a href={idCaptureResult.idDocumentUrl} target="_blank" rel="noreferrer" className="btn link small">
+                View ID
+              </a>
+            )}
+          </div>
+          {idCaptureResult.idDocumentUrl && (
+            <img src={idCaptureResult.idDocumentUrl} alt="Captured ID document" className="defense-id-preview" />
+          )}
+          <ul className="defense-check-list">
+            {(idCaptureResult.results || []).map((r, idx) => (
+              <li key={`${r.detector}-${idx}`} className="small">
+                <span className={`badge ${r.passed ? 'badge-approved' : 'badge-rejected'}`}>
+                  {r.passed ? 'PASS' : (r.severity || 'FAIL').toUpperCase()}
+                </span>{' '}
+                <code>{r.detector}</code>: {r.message}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {error && <div className="alert alert-error">{error}</div>}
 
@@ -152,6 +267,17 @@ export function DefenseAlertPanel({ sessionId, staffToken, alerts, onAlertsChang
             {report.report.summary?.alertsCount ?? 0} · Max severity:{' '}
             <code>{report.report.summary?.maxSeverity || 'none'}</code>
           </p>
+          {Array.isArray(report.report.documentChecks) && report.report.documentChecks.length > 0 && (
+            <div className="defense-doc-summary small">
+              <strong>Identity &amp; Document Checks:</strong>{' '}
+              {report.report.documentChecks.map((dc, i) => (
+                <span key={dc.id || i} className="muted">
+                  {dc.doc_type || dc.docType || 'ID'} ({dc.passed ? 'verified' : 'flagged'})
+                  {i < report.report.documentChecks.length - 1 ? ', ' : ''}
+                </span>
+              ))}
+            </div>
+          )}
           {showJson && (
             <pre className="defense-json">{JSON.stringify(report.report, null, 2)}</pre>
           )}

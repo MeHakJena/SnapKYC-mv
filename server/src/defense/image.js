@@ -143,3 +143,20 @@ export function encodeRgbToJpeg(rgb, width, height, quality = 75) {
   }
   return Buffer.from(jpeg.encode({ data: rgba, width, height }, quality).data);
 }
+
+/**
+ * Decode a JPEG buffer into RGB24 pixels + dimensions.
+ * @param {Buffer|Uint8Array} jpegBuffer
+ * @returns {{ rgb: Buffer, width: number, height: number }}
+ */
+export function decodeJpegToRgb(jpegBuffer) {
+  const decoded = jpeg.decode(jpegBuffer, { useTArray: true });
+  const { width, height, data } = decoded;
+  const rgb = Buffer.allocUnsafe(width * height * 3);
+  for (let i = 0, j = 0; i < width * height * 4; i += 4, j += 3) {
+    rgb[j] = data[i];
+    rgb[j + 1] = data[i + 1];
+    rgb[j + 2] = data[i + 2];
+  }
+  return { rgb, width, height };
+}

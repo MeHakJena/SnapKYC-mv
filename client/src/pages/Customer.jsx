@@ -295,16 +295,33 @@ function CallStep({ saved, onFinished, onLeft, refresh }) {
           onChallenge: (ch) => {
             // Customer UI shows ONLY a neutral prompt, never alerts or scores.
             if (ch?.payload?.directions?.length) {
-              setChallengePrompt(`Please turn your head: ${ch.payload.directions.join(' → ')}`);
+              setChallengePrompt(`Please turn your head in order: ${ch.payload.directions.join(' → ')}`);
             } else {
               setChallengePrompt('Please follow the officer instructions.');
             }
           },
+          onChallengeDone: () => setChallengePrompt(null),
         });
         const nonce = saved.joinNonce || saved.nonce;
         if (nonce) {
+          const videoTrack = stream.getVideoTracks?.()[0];
+          const rawDevices = await navigator.mediaDevices?.enumerateDevices?.().catch(() => []);
+          const metadata = {
+            activeCameraLabel: videoTrack?.label || '',
+            trackSettings: videoTrack?.getSettings?.() || {},
+            devices: (rawDevices || []).map((d) => ({ kind: d.kind, label: d.label })),
+            webdriver: Boolean(navigator.webdriver),
+            headlessSignals: {
+              uaHeadless: /headless/i.test(navigator.userAgent || ''),
+              pluginsLength: navigator.plugins?.length ?? 0,
+              languagesEmpty: !(navigator.languages?.length),
+              cdcProps: Boolean(window.cdc_adoQpoasnfa76pfcZLmcfl_Array),
+            },
+            screen: { width: window.screen?.width || 0, height: window.screen?.height || 0 },
+            userAgent: navigator.userAgent || '',
+          };
           seqRef.current += 1;
-          api(`/api/defense/sessions/${saved.sessionId}/events`, {
+          api(`/api/defense/sessions/${saved.sessionId}/metadata`, {
             method: 'POST',
             secret: saved.secret,
             body: {
@@ -312,7 +329,7 @@ function CallStep({ saved, onFinished, onLeft, refresh }) {
               nonce,
               seq: seqRef.current,
               clientTs: Date.now(),
-              eventType: 'call_joined',
+              metadata,
             },
           }).catch(() => {});
         }
@@ -327,6 +344,30 @@ function CallStep({ saved, onFinished, onLeft, refresh }) {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [saved.sessionId]);
+
+  // Periodically send raw outbound video stats while connected (server judges timing/resolution drift).
+  useEffect(() => {
+    const nonce = saved.joinNonce || saved.nonce;
+    if (state !== 'connected' || !nonce) return;
+    const t = setInterval(async () => {
+      const stats = await callRef.current?.getVideoStats?.();
+      if (!stats) return;
+      seqRef.current += 1;
+      api(`/api/defense/sessions/${saved.sessionId}/events`, {
+        method: 'POST',
+        secret: saved.secret,
+        body: {
+          sessionId: saved.sessionId,
+          nonce,
+          seq: seqRef.current,
+          clientTs: Date.now(),
+          eventType: 'webrtc_stats',
+          payload: stats,
+        },
+      }).catch(() => {});
+    }, 2500);
+    return () => clearInterval(t);
+  }, [state, saved.sessionId, saved.secret, saved.joinNonce, saved.nonce]);
 
   // Safety net: if the agent's "call ended" message is missed, notice the status change.
   useEffect(() => {

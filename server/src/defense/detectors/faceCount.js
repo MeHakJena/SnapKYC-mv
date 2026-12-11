@@ -102,6 +102,25 @@ function decodeDetections(scoresData, boxesData, count, scoreThreshold, iouThres
 }
 
 /**
+ * Run UltraFace face detection on any RGB24 frame/image and return normalized boxes [0..1].
+ */
+export async function detectFacesOnRgb(rgb, width, height) {
+  const cfg = defenseConfig.detectors.faceCount;
+  const { session } = await initFaceCountModel();
+  const inputTensor = preprocessFrame(rgb, width, height);
+  const outputs = await session.run({ [session.inputNames[0]]: inputTensor });
+  const scoresTensor = outputs.scores;
+  const boxesTensor = outputs.boxes;
+  return decodeDetections(
+    scoresTensor.data,
+    boxesTensor.data,
+    scoresTensor.dims[1],
+    cfg.scoreThreshold,
+    cfg.iouThreshold
+  );
+}
+
+/**
  * Create the face_count Detector instance implementing the common Detector interface.
  * @returns {import('../types.js').Detector}
  */
@@ -112,6 +131,7 @@ export function createFaceCountDetector() {
     name: 'face_count',
     layer: 'pad',
     mode: 'live',
+    sampleKinds: ['frame'],
     version: '1.0.0-ultraface',
 
     async analyze(_ctx, sample) {
@@ -119,21 +139,8 @@ export function createFaceCountDetector() {
         throw new Error('face_count detector expects a FrameSample');
       }
 
-      const { session } = await initFaceCountModel();
-      const inputTensor = preprocessFrame(sample.rgb, sample.width, sample.height);
-      const outputs = await session.run({ [session.inputNames[0]]: inputTensor });
-
-      const scoresTensor = outputs.scores;
-      const boxesTensor = outputs.boxes;
-      const numBoxes = scoresTensor.dims[1];
-
-      const faces = decodeDetections(
-        scoresTensor.data,
-        boxesTensor.data,
-        numBoxes,
-        cfg.scoreThreshold,
-        cfg.iouThreshold
-      );
+      const faces = await detectFacesOnRgb(sample.rgb, sample.width, sample.height);
+      sample.faces = faces; // share detections with downstream detectors on the same frame
 
       const faceCount = faces.length;
       const evidence = {

@@ -188,6 +188,8 @@ function CallConsole({ auth, sessionId, onDone }) {
   const [defenseEnabled, setDefenseEnabled] = useState(false);
   const [defenseAlerts, setDefenseAlerts] = useState([]);
   const [defenseReport, setDefenseReport] = useState(null);
+  const [challengeStatus, setChallengeStatus] = useState(null);
+  const [idCaptureResult, setIdCaptureResult] = useState(null);
 
   const remoteVideoRef = useRef(null);
   const localVideoRef = useRef(null);
@@ -269,6 +271,7 @@ function CallConsole({ auth, sessionId, onDone }) {
           onCustomerLeft: () => setCustomerLeft(true),
           onDefenseAlert: upsertDefenseAlert,
           onDefenseReport: setDefenseReport,
+          onChallengeResult: setChallengeStatus,
         });
       } catch (e) {
         setError(e.message);
@@ -301,6 +304,21 @@ function CallConsole({ auth, sessionId, onDone }) {
     }, 800); // give the video a moment to show its first frame
     return () => clearTimeout(t);
   }, [state, remote, local, hasRecording, callEnded, sessionId, auth.user.id]);
+
+  async function captureIdDocument() {
+    setError('');
+    const blob = await captureSnapshot(remoteVideoRef.current);
+    const form = new FormData();
+    form.append('file', blob, 'id_document.jpg');
+    const res = await api(`/api/defense/sessions/${sessionId}/capture-id`, {
+      method: 'POST',
+      token: auth.token,
+      form,
+    });
+    setIdCaptureResult(res);
+    const list = await api(`/api/defense/sessions/${sessionId}/alerts`, { token: auth.token }).catch(() => null);
+    if (Array.isArray(list)) setDefenseAlerts(list);
+  }
 
   async function takeSnapshot() {
     setBusy('snapshot');
@@ -501,6 +519,11 @@ function CallConsole({ auth, sessionId, onDone }) {
             alerts={defenseAlerts}
             onAlertsChange={setDefenseAlerts}
             report={defenseReport}
+            canTriggerChallenge={callLive && state === 'connected'}
+            challengeStatus={challengeStatus}
+            onChallengeIssued={setChallengeStatus}
+            onCaptureId={callLive && state === 'connected' ? captureIdDocument : null}
+            idCaptureResult={idCaptureResult}
           />
         )}
         <div className="card">

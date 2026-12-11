@@ -27,7 +27,7 @@ export const defenseConfig = {
     challengeTtlMs: Number(process.env.DEFENSE_CHALLENGE_TTL_MS || 60 * 1000),      // 60 s
   },
 
-  // Live detectors configuration.
+  // Live & metadata detectors configuration.
   detectors: {
     faceCount: {
       modelPath: fileURLToPath(new URL('../models/version-RFB-320.onnx', import.meta.url)),
@@ -36,6 +36,93 @@ export const defenseConfig = {
       noFaceScore: 0.8,       // attack score emitted when 0 faces are found
       multiFaceScore: 0.92,   // attack score emitted when > 1 faces are found
       intraOpNumThreads: 1,   // limit ONNX threads to keep memory & CPU low on Render
+    },
+
+    clientIntegrity: {
+      virtualCameraKeywords: [
+        'obs',
+        'manycam',
+        'snap camera',
+        'xsplit',
+        'virtual',
+        'camtwist',
+        'droidcam',
+        'iriun',
+        'epoccam',
+        'splitcam',
+        'youcam',
+        'chromacam',
+        'mmhmm',
+        'ndi',
+      ],
+      virtualCameraScore: 0.95,
+      webdriverScore: 0.9,
+      headlessScore: 0.85,
+      trackAnomalyScore: 0.6,
+      minFpsThreshold: 8,
+    },
+
+    webrtcStats: {
+      fpsJumpRatio: 0.5,         // >= 50% sudden FPS swing triggers warning
+      timingRegularityCvMin: 0.02, // artificially constant frame intervals (<2% CV) across samples
+      resolutionJumpScore: 0.75,
+      frameTimingScore: 0.65,
+      minSamplesForTimingCheck: 4,
+    },
+
+    ipContext: {
+      providerTimeoutMs: 2500,
+      gpsIpDistanceWarnKm: 150,
+      gpsIpDistanceCriticalKm: 500,
+      vpnScore: 0.75,
+      outsideIndiaIpScore: 0.8,
+      gpsIpWarnScore: 0.7,
+      gpsIpCriticalScore: 0.9,
+    },
+
+    faceQuality: {
+      blurVarianceMin: 35,
+      brightnessMin: 40,
+      brightnessMax: 225,
+      minFaceAreaRatio: 0.04,
+      occlusionContrastRatioMin: 0.25,
+      lowQualityScore: 0.65,
+    },
+
+    headPose: {
+      modelPath: fileURLToPath(new URL('../models/fsanet-var.onnx', import.meta.url)),
+      intraOpNumThreads: 1,
+      yawDeg: 12,        // minimum absolute yaw (degrees) to count as left/right turn
+      pitchDeg: 10,      // minimum absolute pitch (degrees) to count as up/down nod
+      minMotionRangeDeg: 8, // static photos have near-zero yaw/pitch variance
+      failScore: 0.9,
+    },
+
+    docOcr: {
+      ocrTimeoutMs: 12000,
+      invalidFormatScore: 0.85,
+      maskedAadhaarScore: 0.15, // informational/warning note, masked Aadhaar is valid per RBI V-CIP
+    },
+
+    faceMatch: {
+      modelPath: fileURLToPath(new URL('../models/w600k_mbf.onnx', import.meta.url)),
+      intraOpNumThreads: 1,
+      minCosineSimilarity: Number(process.env.DEFENSE_FACE_MATCH_THRESHOLD || 0.35),
+      mismatchScore: 0.95,
+      noIdFaceScore: 0.7,
+    },
+
+    identityMatch: {
+      minNameSimilarity: 0.72,
+      nameMismatchScore: 0.82,
+      dobMismatchScore: 0.9,
+      last4MismatchScore: 0.92,
+    },
+
+    dedupe: {
+      minCosineSimilarity: Number(process.env.DEFENSE_DEDUPE_THRESHOLD || 0.55),
+      duplicateScore: 0.85,
+      watchlistScore: 0.98,
     },
   },
 };

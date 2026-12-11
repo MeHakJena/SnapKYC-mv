@@ -60,4 +60,8 @@ export const config = {
     apiKey: process.env.LIVEKIT_API_KEY || '',
     apiSecret: process.env.LIVEKIT_API_SECRET || '',
   },
+  ipIntel: {
+    provider: process.env.IP_INTEL_PROVIDER || 'stub', // "stub" | "ipapi" | "ipinfo"
+    apiKey: process.env.IP_INTEL_API_KEY || '',
+  },
 };

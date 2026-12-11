@@ -6,7 +6,7 @@
 // 4. After that, video flows browser-to-browser, or via the TURN relay if a
 //    direct path is blocked. The server never sees the video.
 import { io } from 'socket.io-client';
-import { Room, RoomEvent } from 'livekit-client';
+import { Room, RoomEvent, Track } from 'livekit-client';
 import { api, API_BASE } from './api.js';
 
 export async function startCall({
@@ -22,6 +22,8 @@ export async function startCall({
   onDefenseAlert,
   onDefenseReport,
   onChallenge,
+  onChallengeDone,
+  onChallengeResult,
 }) {
   const defenseCfg = await api('/api/defense/config').catch(() => ({ enabled: false, transport: 'p2p' }));
   const socket = io(API_BASE || undefined, { auth: { sessionId, ...auth } });
@@ -32,6 +34,8 @@ export async function startCall({
   if (onDefenseAlert) socket.on('defense:alert', onDefenseAlert);
   if (onDefenseReport) socket.on('defense:report', onDefenseReport);
   if (onChallenge) socket.on('defense:challenge', onChallenge);
+  if (onChallengeDone) socket.on('defense:challenge_done', onChallengeDone);
+  if (onChallengeResult) socket.on('defense:challenge_result', onChallengeResult);
 
   if (defenseCfg?.enabled && defenseCfg?.transport === 'livekit') {
     return startLiveKitCall({
@@ -149,6 +153,27 @@ export async function startCall({
   return {
     endCall: () => socket.emit('call-ended'),
     leaveCall: () => socket.emit('customer-left'),
+    getVideoStats: async () => {
+      if (!pc) return null;
+      try {
+        const stats = await pc.getStats();
+        let out = null;
+        stats.forEach((r) => {
+          if (r.type === 'outbound-rtp' && r.kind === 'video') {
+            out = {
+              frameWidth: r.frameWidth,
+              frameHeight: r.frameHeight,
+              framesPerSecond: r.framesPerSecond,
+              framesSent: r.framesSent,
+              framesEncoded: r.framesEncoded,
+            };
+          }
+        });
+        return out;
+      } catch {
+        return null;
+      }
+    },
     close: () => {
       if (pc) pc.close();
       socket.disconnect();
@@ -209,6 +234,28 @@ async function startLiveKitCall({ sessionId, auth, localStream, socket, onRemote
   return {
     endCall: () => socket.emit('call-ended'),
     leaveCall: () => socket.emit('customer-left'),
+    getVideoStats: async () => {
+      try {
+        const pub = room.localParticipant.getTrackPublication(Track.Source.Camera);
+        const report = await pub?.track?.getRTCStatsReport?.();
+        if (!report) return null;
+        let out = null;
+        report.forEach((r) => {
+          if (r.type === 'outbound-rtp' && r.kind === 'video') {
+            out = {
+              frameWidth: r.frameWidth,
+              frameHeight: r.frameHeight,
+              framesPerSecond: r.framesPerSecond,
+              framesSent: r.framesSent,
+              framesEncoded: r.framesEncoded,
+            };
+          }
+        });
+        return out;
+      } catch {
+        return null;
+      }
+    },
     close: () => {
       room.disconnect().catch(() => {});
       socket.disconnect();
