@@ -32,7 +32,9 @@ function Queue({ auth, onPick }) {
 
   useEffect(() => {
     let alive = true;
+    let cooldownUntil = 0;
     const load = async () => {
+      if (document.hidden || Date.now() < cooldownUntil) return;
       try {
         const newRows = await api('/api/agent/queue', { token: auth.token });
         if (!alive) return;
@@ -60,11 +62,12 @@ function Queue({ auth, onPick }) {
           setIncomingCall(newWaiting);
         }
       } catch (e) {
+        if (e.status === 429) cooldownUntil = Date.now() + 30000;
         if (alive) setError(e.message);
       }
     };
     load();
-    const t = setInterval(load, 3000);
+    const t = setInterval(load, 6000);
     return () => {
       alive = false;
       clearInterval(t);

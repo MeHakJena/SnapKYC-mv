@@ -21,7 +21,11 @@ export async function api(path, { method = 'GET', body, token, secret, form } = 
   }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const err = new Error(data.error || `Request failed (${res.status})`);
+    const fallback =
+      res.status === 429
+        ? 'Rate limited by server proxy (429). Pausing background refresh for 30s — please wait a moment.'
+        : `Request failed (${res.status})`;
+    const err = new Error(data.error || fallback);
     err.status = res.status;
     throw err;
   }

@@ -28,12 +28,18 @@ function ReviewList({ auth, onOpen }) {
 
   useEffect(() => {
     let alive = true;
-    const load = () =>
+    let cooldownUntil = 0;
+    const load = () => {
+      if (document.hidden || Date.now() < cooldownUntil) return;
       api('/api/reviewer/sessions', { token: auth.token })
         .then((r) => alive && (setRows(r), setError('')))
-        .catch((e) => alive && setError(e.message));
+        .catch((e) => {
+          if (e.status === 429) cooldownUntil = Date.now() + 30000;
+          if (alive) setError(e.message);
+        });
+    };
     load();
-    const t = setInterval(load, 4000);
+    const t = setInterval(load, 8000);
     return () => {
       alive = false;
       clearInterval(t);

@@ -65,7 +65,12 @@ export default function Customer() {
   // While waiting for the review, check the status every few seconds.
   useEffect(() => {
     if (step !== 'result' || ['approved', 'rejected'].includes(session?.status)) return;
-    const t = setInterval(refresh, 4000);
+    let cooldownUntil = 0;
+    const t = setInterval(async () => {
+      if (document.hidden || Date.now() < cooldownUntil) return;
+      const s = await refresh();
+      if (!s) cooldownUntil = Date.now() + 15000;
+    }, 6000);
     return () => clearInterval(t);
   }, [step, session?.status, refresh]);
 
@@ -355,7 +360,9 @@ function CallStep({ saved, onFinished, onLeft, refresh }) {
   useEffect(() => {
     const nonce = saved.joinNonce || saved.nonce;
     if (state !== 'connected' || !nonce) return;
+    let cooldownUntil = 0;
     const t = setInterval(async () => {
+      if (document.hidden || Date.now() < cooldownUntil) return;
       const stats = await callRef.current?.getVideoStats?.();
       if (!stats) return;
       seqRef.current += 1;
@@ -370,17 +377,25 @@ function CallStep({ saved, onFinished, onLeft, refresh }) {
           eventType: 'webrtc_stats',
           payload: stats,
         },
-      }).catch(() => {});
-    }, 2500);
+      }).catch((e) => {
+        if (e.status === 429) cooldownUntil = Date.now() + 30000;
+      });
+    }, 6000);
     return () => clearInterval(t);
   }, [state, saved.sessionId, saved.secret, saved.joinNonce, saved.nonce]);
 
   // Safety net: if the agent's "call ended" message is missed, notice the status change.
   useEffect(() => {
+    let cooldownUntil = 0;
     const t = setInterval(async () => {
+      if (document.hidden || Date.now() < cooldownUntil) return;
       const s = await refresh();
-      if (s && !['waiting', 'in_call'].includes(s.status)) onFinished();
-    }, 5000);
+      if (!s) {
+        cooldownUntil = Date.now() + 15000;
+        return;
+      }
+      if (!['waiting', 'in_call'].includes(s.status)) onFinished();
+    }, 8000);
     return () => clearInterval(t);
   }, [refresh, onFinished]);
 
