@@ -26,7 +26,10 @@ export async function startCall({
   onChallengeResult,
 }) {
   const defenseCfg = await api('/api/defense/config').catch(() => ({ enabled: false, transport: 'p2p' }));
-  const socket = io(API_BASE || undefined, { auth: { sessionId, ...auth } });
+  const socket = io(API_BASE || undefined, {
+    auth: { sessionId, ...auth },
+    autoConnect: false,
+  });
 
   socket.on('connect_error', (err) => onState(`error: ${err.message}`));
   socket.on('call-ended', () => onCallEnded?.());
@@ -150,6 +153,9 @@ export async function startCall({
     }
   });
 
+  // Connect only after all listeners (especially 'connect' and 'peers') are registered.
+  socket.connect();
+
   return {
     endCall: () => socket.emit('call-ended'),
     leaveCall: () => socket.emit('customer-left'),
@@ -188,7 +194,7 @@ async function startLiveKitCall({ sessionId, auth, localStream, socket, onRemote
     secret: auth?.secret,
   });
 
-  const room = new Room({ adaptiveStream: true, dynacast: true });
+  const room = new Room({ adaptiveStream: false, dynacast: true });
   const remoteTracks = new Map();
 
   function syncRemoteStream() {
@@ -226,10 +232,23 @@ async function startLiveKitCall({ sessionId, auth, localStream, socket, onRemote
   room.on(RoomEvent.Disconnected, () => onState('peer-left'));
 
   onState('waiting');
+  socket.connect();
   await room.connect(url, token);
+  for (const participant of room.remoteParticipants.values()) {
+    if (participant?.identity?.startsWith('defense-worker')) continue;
+    for (const pub of participant.trackPublications.values()) {
+      if (pub.isSubscribed && pub.track?.mediaStreamTrack) {
+        remoteTracks.set(pub.track.sid, pub.track.mediaStreamTrack);
+      }
+    }
+  }
+  if (remoteTracks.size > 0) syncRemoteStream();
   for (const track of localStream.getTracks()) {
     await room.localParticipant.publishTrack(track);
   }
+
+  // Connect only after all listeners (especially 'connect' and 'peers') are registered.
+  socket.connect();
 
   return {
     endCall: () => socket.emit('call-ended'),

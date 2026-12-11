@@ -260,7 +260,7 @@ function CallConsole({ auth, sessionId, onDone }) {
         stream = await getCamera();
         if (cancelled) return stopStream(stream);
         setLocal(stream);
-        callRef.current = await startCall({
+        const call = await startCall({
           role: 'agent',
           sessionId,
           auth: { staffToken: auth.token },
@@ -273,6 +273,12 @@ function CallConsole({ auth, sessionId, onDone }) {
           onDefenseReport: setDefenseReport,
           onChallengeResult: setChallengeStatus,
         });
+        if (cancelled) {
+          call?.close();
+          stopStream(stream);
+          return;
+        }
+        callRef.current = call;
       } catch (e) {
         setError(e.message);
       }

@@ -283,7 +283,7 @@ function CallStep({ saved, onFinished, onLeft, refresh }) {
         stream = await getCamera();
         if (cancelled) return stopStream(stream);
         setLocal(stream);
-        callRef.current = await startCall({
+        const call = await startCall({
           role: 'customer',
           sessionId: saved.sessionId,
           auth: { secret: saved.secret },
@@ -302,6 +302,12 @@ function CallStep({ saved, onFinished, onLeft, refresh }) {
           },
           onChallengeDone: () => setChallengePrompt(null),
         });
+        if (cancelled) {
+          call?.close();
+          stopStream(stream);
+          return;
+        }
+        callRef.current = call;
         const nonce = saved.joinNonce || saved.nonce;
         if (nonce) {
           const videoTrack = stream.getVideoTracks?.()[0];
