@@ -420,8 +420,9 @@ function CallStep({ saved, onFinished, onLeft, refresh }) {
   const message =
     state === 'connected' ? 'Connected to your KYC officer. This call is being recorded.'
       : state === 'peer-left' ? 'The officer disconnected. Please wait, they may rejoin.'
-        : state.startsWith('error') ? state.replace('error: ', 'Problem: ')
-          : remote ? 'Connecting…' : 'Waiting for a KYC officer to join. Please keep this page open.';
+        : state === 'failed' || state === 'disconnected' ? 'Connection interrupted. Retrying…'
+          : state.startsWith('error') ? state.replace('error: ', 'Problem: ')
+            : remote ? 'Connecting…' : 'Waiting for a KYC officer to join. Please keep this page open.';
 
   return (
     <div className="card call-card">

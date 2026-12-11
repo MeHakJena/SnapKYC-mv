@@ -7,7 +7,11 @@ export function StreamVideo({ stream, muted = false, mirrored = false, videoRef,
   const innerRef = useRef(null);
   const ref = videoRef || innerRef;
   useEffect(() => {
-    if (ref.current && ref.current.srcObject !== stream) ref.current.srcObject = stream || null;
+    if (!ref.current) return;
+    if (ref.current.srcObject !== stream) {
+      ref.current.srcObject = stream || null;
+      if (stream) ref.current.play?.().catch(() => {});
+    }
   }, [stream, ref]);
   return <video ref={ref} autoPlay playsInline muted={muted} className={`${className} ${mirrored ? 'mirrored' : ''}`} />;
 }

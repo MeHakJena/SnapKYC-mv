@@ -59,6 +59,9 @@ export async function startCall({
 
   let pc = null;
   let pendingCandidates = [];
+  let fallbackStream = null;
+  let retryTimer = null;
+  let restartedIce = false;
 
   async function checkRoute() {
     if (!pc) return;
@@ -86,35 +89,93 @@ export async function startCall({
     return false;
   }
 
-  function newPeer() {
+  function clearRetry() {
+    if (retryTimer) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+  }
+
+  function handleStateUpdate() {
+    if (!pc) return;
+    const cs = pc.connectionState;
+    const ics = pc.iceConnectionState;
+    console.info('[call]', role, 'connectionState=' + cs, 'iceConnectionState=' + ics);
+
+    if (cs === 'connected' || ics === 'connected' || ics === 'completed') {
+      clearRetry();
+      onState('connected');
+      checkRoute();
+      setTimeout(checkRoute, 1000);
+      return;
+    }
+
+    if (cs === 'failed' || ics === 'failed') {
+      clearRetry();
+      if (role === 'customer' && !restartedIce) {
+        restartedIce = true;
+        console.warn('[call] ICE failed; restarting ICE once');
+        makeOffer({ iceRestart: true }).catch(() => onState('error: network blocked the video call'));
+      } else {
+        onState('error: network blocked the video call (ICE failed)');
+      }
+      return;
+    }
+
+    onState(cs || ics || 'connecting');
+  }
+
+  function newPeer({ keepPendingCandidates = false } = {}) {
+    clearRetry();
     if (pc) pc.close();
-    pendingCandidates = [];
+    if (!keepPendingCandidates) pendingCandidates = [];
+    fallbackStream = new MediaStream();
     pc = new RTCPeerConnection({ iceServers });
     localStream.getTracks().forEach((track) => pc.addTrack(track, localStream));
-    pc.ontrack = (e) => onRemoteStream(e.streams[0]);
+    pc.ontrack = (e) => {
+      if (e.streams?.[0]) {
+        onRemoteStream(e.streams[0]);
+      } else if (e.track) {
+        fallbackStream.addTrack(e.track);
+        onRemoteStream(new MediaStream(fallbackStream.getTracks()));
+      }
+    };
     pc.onicecandidate = (e) => {
       if (e.candidate) socket.emit('signal', { candidate: e.candidate });
     };
-    pc.onconnectionstatechange = () => {
-      onState(pc.connectionState);
-      if (pc.connectionState === 'connected') {
-        checkRoute();
-        setTimeout(checkRoute, 1000);
-      }
-    };
+    pc.onconnectionstatechange = handleStateUpdate;
+    pc.oniceconnectionstatechange = handleStateUpdate;
     return pc;
   }
 
   async function flushCandidates() {
-    for (const c of pendingCandidates) await pc.addIceCandidate(c).catch(() => {});
+    const queued = pendingCandidates;
     pendingCandidates = [];
+    for (const c of queued) await pc.addIceCandidate(c).catch(() => {});
   }
 
-  async function makeOffer() {
-    newPeer();
-    await pc.setLocalDescription(await pc.createOffer());
+  async function makeOffer(offerOptions = {}) {
+    if (!offerOptions.iceRestart) {
+      restartedIce = false;
+      newPeer();
+    } else if (!pc) {
+      newPeer();
+    }
+    await pc.setLocalDescription(await pc.createOffer(offerOptions));
     socket.emit('signal', { description: pc.localDescription });
     onState('connecting');
+    clearRetry();
+    if (!offerOptions.iceRestart) {
+      retryTimer = setTimeout(() => {
+        if (pc && pc.connectionState !== 'connected' && pc.iceConnectionState !== 'connected' && pc.iceConnectionState !== 'completed') {
+          if (!restartedIce) {
+            restartedIce = true;
+            console.warn('[call] Call still connecting after 6s; triggering ICE restart');
+            makeOffer({ iceRestart: true }).catch(() => {});
+          }
+        }
+      }, 6000);
+    }
   }
 
   socket.on('connect', () => onState('waiting'));
@@ -127,6 +188,7 @@ export async function startCall({
     if (role === 'customer' && who === 'agent') makeOffer();
   });
   socket.on('peer-left', () => {
+    clearRetry();
     onRemoteStream(null);
     onState('peer-left');
   });
@@ -134,7 +196,8 @@ export async function startCall({
   socket.on('signal', async ({ description, candidate }) => {
     try {
       if (description?.type === 'offer') {
-        newPeer();
+        const isIceRestart = Boolean(pc && pc.signalingState !== 'closed');
+        if (!isIceRestart) newPeer({ keepPendingCandidates: true });
         await pc.setRemoteDescription(description);
         await flushCandidates();
         await pc.setLocalDescription(await pc.createAnswer());
@@ -181,6 +244,7 @@ export async function startCall({
       }
     },
     close: () => {
+      clearRetry();
       if (pc) pc.close();
       socket.disconnect();
     },
@@ -246,9 +310,6 @@ async function startLiveKitCall({ sessionId, auth, localStream, socket, onRemote
   for (const track of localStream.getTracks()) {
     await room.localParticipant.publishTrack(track);
   }
-
-  // Connect only after all listeners (especially 'connect' and 'peers') are registered.
-  socket.connect();
 
   return {
     endCall: () => socket.emit('call-ended'),
