@@ -1,7 +1,11 @@
 // Singleton coordinator for the fraud-defense co-pilot layer.
 // Loads ONNX session once on cold start, tracks active session pipelines,
 // logs dev memory usage every 30 s, and routes alerts strictly to officers.
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { config } from '../config.js';
+import { readFileBuffer } from '../storage.js';
 import { defenseConfig } from '../../config/defense.config.js';
 import { DetectorRegistry } from './registry.js';
 import { createFaceCountDetector, initFaceCountModel } from './detectors/faceCount.js';
@@ -17,6 +21,13 @@ import { createIdentityDataMatchDetector } from './detectors/nameMatch.js';
 import { createIdentityDedupeDetector } from './detectors/identityDedupe.js';
 import { createPassivePadStubDetector } from './detectors/passivePadStub.js';
 import { createScreenReplayDetector } from './detectors/screenReplay.js';
+import { createDeepfakeLiveStubDetector } from './detectors/deepfakeLiveStub.js';
+import {
+  createDeepfakeFrameClassifierStubDetector,
+  createDeepfakeFreqArtifactsDetector,
+  createDeepfakeIdentityDriftDetector,
+  createDeepfakeRppgDetector,
+} from './detectors/deepfakePostCall.js';
 import { createDefenseStore } from './store.js';
 import { createSessionPipeline } from './pipeline.js';
 import { isLiveKitConfigured, startLiveKitWorker } from './livekitWorker.js';
@@ -34,6 +45,11 @@ registry.register(createIdentityDataMatchDetector());
 registry.register(createIdentityDedupeDetector());
 registry.register(createPassivePadStubDetector());
 registry.register(createScreenReplayDetector());
+registry.register(createDeepfakeLiveStubDetector());
+registry.register(createDeepfakeFrameClassifierStubDetector());
+registry.register(createDeepfakeFreqArtifactsDetector());
+registry.register(createDeepfakeIdentityDriftDetector());
+registry.register(createDeepfakeRppgDetector());
 
 const store = createDefenseStore();
 const activeSessions = new Map(); // sessionId -> { pipeline, worker }
@@ -169,4 +185,52 @@ export async function finalizeSessionDefense(sessionId, baseUrl = '') {
     return report;
   }
   return store.buildAndSaveReportSkeleton(sessionId, baseUrl);
+}
+
+/**
+ * Non-blocking post-call background job over an uploaded recording file (when ffmpeg is available).
+ * Falls back gracefully if ffmpeg is absent in production (Render), since live keyframes already ran.
+ */
+export function schedulePostCallRecordingAnalysis({ sessionId, recordingKey, baseUrl = '' }) {
+  if (!config.defenseEnabled || !recordingKey) return;
+  const run = async () => {
+    const { decodeVideoFramesWithFfmpeg } = await import('./simulate.js');
+    const buf = await readFileBuffer(recordingKey).catch(() => null);
+    if (!buf) return;
+
+    const tmpPath = path.join(os.tmpdir(), `snapkyc-rec-${sessionId}-${Date.now()}.webm`);
+    await fs.writeFile(tmpPath, buf);
+    try {
+      const frames = await decodeVideoFramesWithFfmpeg(tmpPath, {
+        fps: 2,
+        maxFrames: defenseConfig.maxPostCallFrames,
+      });
+      if (!frames.length) return;
+
+      const ctx = { sessionId, startedAtMs: Date.now(), agentId: null, session: null };
+      const postOutputs = await registry.runPostCall(ctx, {
+        kind: 'frame_sequence',
+        data: { frames },
+        timestampMs: 0,
+      });
+      for (const { detector, result } of postOutputs) {
+        await store.saveDefenseEvent(sessionId, detector.layer, detector.mode, result).catch(() => {});
+        if (!result.passed && result.severity) {
+          const alert = await store.createAlert(sessionId, detector.layer, result, null, baseUrl).catch(() => null);
+          if (alert) emitAlertToOfficers(sessionId, alert);
+        }
+      }
+      const updatedReport = await store.buildAndSaveReportSkeleton(sessionId, baseUrl);
+      if (ioRef && updatedReport) {
+        ioRef.to(`defense:${sessionId}`).emit('defense:report', updatedReport);
+      }
+    } finally {
+      await fs.unlink(tmpPath).catch(() => {});
+    }
+  };
+  setImmediate(() => {
+    run().catch((err) => {
+      console.warn(`[defense] background recording analysis skipped (${sessionId}):`, err.message);
+    });
+  });
 }

@@ -15,6 +15,67 @@ async function resolveFfmpegPath() {
 }
 
 /**
+ * Decode up to maxFrames downscaled RGB24 frames from a video file using ffmpeg.
+ */
+export async function decodeVideoFramesWithFfmpeg(
+  videoPath,
+  {
+    fps = defenseConfig.sampleFps,
+    width = defenseConfig.frameMaxWidth,
+    height = defenseConfig.frameMaxHeight,
+    maxFrames = defenseConfig.maxPostCallFrames || 24,
+  } = {}
+) {
+  const ffmpegBin = await resolveFfmpegPath();
+  const frameByteLength = width * height * 3;
+  const frameStepMs = Math.round(1000 / fps);
+  const frames = [];
+
+  await new Promise((resolve, reject) => {
+    const args = [
+      '-v', 'error',
+      '-i', videoPath,
+      '-vf', `fps=${fps},scale=${width}:${height}`,
+      '-f', 'rawvideo',
+      '-pix_fmt', 'rgb24',
+      'pipe:1',
+    ];
+    const child = spawn(ffmpegBin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    let pending = Buffer.alloc(0);
+    let stderr = '';
+
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk.toString();
+    });
+
+    child.stdout.on('data', (chunk) => {
+      pending = Buffer.concat([pending, chunk]);
+      while (pending.length >= frameByteLength) {
+        const rgb = pending.subarray(0, frameByteLength);
+        pending = pending.subarray(frameByteLength);
+        if (frames.length < maxFrames) {
+          frames.push({
+            rgb: Buffer.from(rgb),
+            width,
+            height,
+            box: null,
+            timestampMs: frames.length * frameStepMs,
+          });
+        }
+      }
+    });
+
+    child.on('error', reject);
+    child.on('close', (code) => {
+      if (code !== 0) return reject(new Error(`ffmpeg exited with code ${code}: ${stderr.trim()}`));
+      resolve();
+    });
+  });
+
+  return frames;
+}
+
+/**
  * Run a local video file through the live frame defense pipeline and return alerts + JSON report.
  */
 export async function simulateVideoFile({
@@ -101,5 +162,12 @@ export async function simulateVideoFile({
   });
 
   const report = await pipeline.finalize();
-  return { sessionId, framesDecoded, alerts, report };
+  return {
+    sessionId,
+    framesDecoded,
+    alerts,
+    firedDetectors: report?.report?.firedDetectors || [],
+    postCallAnalysis: report?.report?.postCallAnalysis || [],
+    report,
+  };
 }

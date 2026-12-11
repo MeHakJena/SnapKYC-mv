@@ -26,6 +26,9 @@ export function createSessionPipeline({
   const ctx = { sessionId, startedAtMs, agentId, session };
   const debounce = new DebounceEngine(config.debounce);
   let latestGoodFrame = null;
+  const maxPostCallFrames = config.maxPostCallFrames || 24;
+  const collectedFrames = [];
+  let frameCounter = 0;
 
   async function raiseSingleShotResult(detector, result, thumbBuffer = null) {
     await store.saveDefenseEvent(sessionId, detector.layer, detector.mode, result).catch(() => {});
@@ -103,6 +106,23 @@ export function createSessionPipeline({
           box: sample.faces[0],
           timestampMs: sample.timestampMs,
         };
+      }
+      frameCounter += 1;
+      if (sample.rgb && (collectedFrames.length < maxPostCallFrames || frameCounter % 2 === 0)) {
+        const keyframe = {
+          rgb: Buffer.from(sample.rgb),
+          width: sample.width,
+          height: sample.height,
+          box: sample.faces?.[0] || null,
+          timestampMs: sample.timestampMs,
+        };
+        if (collectedFrames.length < maxPostCallFrames) {
+          collectedFrames.push(keyframe);
+        } else {
+          // Keep evenly distributed bounded keyframes across long calls
+          const slot = frameCounter % maxPostCallFrames;
+          collectedFrames[slot] = keyframe;
+        }
       }
       await processFrameForChallenge(sessionId, sample, baseUrl).catch((err) => {
         console.warn(`[defense] challenge check error (${sessionId}):`, err.message);
@@ -292,11 +312,28 @@ export function createSessionPipeline({
       return sampler.flush();
     },
 
-    async finalize() {
+    async finalize({ recordingFrames = null } = {}) {
       await sampler.flush();
       sampler.close();
       clearActiveChallenge(sessionId);
       registry.detectors.get('webrtc_stats')?.clearSession?.(sessionId);
+
+      // Phase 5: Post-call deepfake suite (frame classifier stub, frequency artifacts, ID drift, rPPG)
+      const seqFrames = Array.isArray(recordingFrames) && recordingFrames.length > 0 ? recordingFrames : collectedFrames;
+      if (seqFrames.length > 0) {
+        try {
+          const postOutputs = await registry.runPostCall(ctx, {
+            kind: 'frame_sequence',
+            data: { frames: seqFrames },
+            timestampMs: Math.max(0, Date.now() - startedAtMs),
+          });
+          for (const { detector, result } of postOutputs) {
+            await raiseSingleShotResult(detector, result);
+          }
+        } catch (err) {
+          console.warn(`[defense] post-call deepfake job error (${sessionId}):`, err.message);
+        }
+      }
 
       // Post-call 1:N deduplication + fraud watchlist check
       const dedupeDet = registry.detectors.get('identity_dedupe');

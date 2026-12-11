@@ -350,8 +350,47 @@ export function createDefenseStore(deps = {}) {
       }
     }
 
+    const firedMap = new Map();
+    for (const ev of events) {
+      if (ev.passed) continue;
+      const cur = firedMap.get(ev.detector);
+      if (!cur) {
+        firedMap.set(ev.detector, {
+          detector: ev.detector,
+          layer: ev.layer,
+          mode: ev.mode,
+          reasonCode: ev.reason_code,
+          severity: ev.severity || 'warning',
+          maxScore: ev.score,
+          hits: 1,
+          message: ev.message,
+        });
+      } else {
+        cur.hits += 1;
+        if (ev.score > cur.maxScore) {
+          cur.maxScore = ev.score;
+          cur.reasonCode = ev.reason_code;
+          cur.severity = ev.severity || cur.severity;
+          cur.message = ev.message;
+        }
+      }
+    }
+    const firedDetectors = Array.from(firedMap.values());
+    const postCallAnalysis = events
+      .filter((e) => e.mode === 'post_call')
+      .map((e) => ({
+        detector: e.detector,
+        version: e.version,
+        score: e.score,
+        passed: e.passed,
+        severity: e.severity,
+        reasonCode: e.reason_code,
+        message: e.message,
+        evidence: e.evidence,
+      }));
+
     const reportJson = {
-      schemaVersion: '1.0.0-phase4',
+      schemaVersion: '1.0.0-phase5',
       sessionId,
       generatedAt: new Date().toISOString(),
       sessionInfo: {
@@ -372,8 +411,11 @@ export function createDefenseStore(deps = {}) {
         openAlerts: alerts.filter((a) => a.status === 'open').length,
         documentChecksCount: documentChecks.length,
         challengesCount: challenges.length,
+        firedDetectorsCount: firedDetectors.length,
         maxSeverity,
       },
+      firedDetectors,
+      postCallAnalysis,
       alerts,
       officerActions,
       challenges,

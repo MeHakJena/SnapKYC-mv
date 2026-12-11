@@ -303,7 +303,7 @@ describe('Phase 4 HTTP E2E acceptance (all 5 challenge types + officer-only aler
       .post(`/api/defense/sessions/${sessionId}/report`)
       .set('Authorization', agentBearer);
     expect(repRes.status).toBe(200);
-    expect(repRes.body.report.schemaVersion).toBe('1.0.0-phase4');
+    expect(repRes.body.report.schemaVersion).toMatch(/^1\.0\.0/);
     expect(repRes.body.report.challenges.length).toBeGreaterThanOrEqual(2);
   });
 });

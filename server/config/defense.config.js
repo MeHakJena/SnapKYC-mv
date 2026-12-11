@@ -11,6 +11,7 @@ export const defenseConfig = {
   frameMaxWidth: Number(process.env.DEFENSE_FRAME_MAX_WIDTH || 320),
   frameMaxHeight: Number(process.env.DEFENSE_FRAME_MAX_HEIGHT || 240),
   workerQueueMaxSize: Number(process.env.DEFENSE_QUEUE_MAX_SIZE || 2),
+  maxPostCallFrames: Number(process.env.DEFENSE_MAX_POSTCALL_FRAMES || 24),
 
   // Debounce & de-duplication rules.
   debounce: {
@@ -167,6 +168,25 @@ export const defenseConfig = {
       minLumaDelta: 12,
       maxMissingRun: 12,
       failScore: 0.88,
+    },
+
+    deepfakeLive: {
+      modelPath: process.env.DEFENSE_DEEPFAKE_LIVE_MODEL_PATH || '',
+      threshold: Number(process.env.DEFENSE_DEEPFAKE_LIVE_THRESHOLD || 0.6),
+      stubClearScore: 0.04,
+    },
+
+    deepfakePostCall: {
+      frameClassifierModelPath: process.env.DEFENSE_DEEPFAKE_FRAME_MODEL_PATH || '',
+      frameClassifierThreshold: Number(process.env.DEFENSE_DEEPFAKE_FRAME_THRESHOLD || 0.6),
+      freqArtifactThreshold: 0.45,
+      freqScore: 0.82,
+      minMeanPairwiseCosine: Number(process.env.DEFENSE_ID_DRIFT_MIN_COSINE || 0.48),
+      maxCosineStdDev: 0.22,
+      driftScore: 0.86,
+      minRppgBilateralCorr: 0.35,
+      minRppgSnr: 0.08,
+      rppgScore: 0.76,
     },
   },
 };

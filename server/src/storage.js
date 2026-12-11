@@ -49,3 +49,20 @@ export async function readLocalFile(signedToken) {
   if (!filePath.startsWith(LOCAL_DIR)) throw new Error('Bad path');
   return { filePath, key };
 }
+
+/**
+ * Download an object's bytes from Supabase Storage or local uploads directory.
+ * @param {string} key
+ * @returns {Promise<Buffer|null>}
+ */
+export async function readFileBuffer(key) {
+  if (!key) return null;
+  if (supabase) {
+    const { data, error } = await supabase.storage.from(config.supabaseBucket).download(key);
+    if (error || !data) throw new Error(`Storage download failed: ${error?.message || 'empty'}`);
+    return Buffer.from(await data.arrayBuffer());
+  }
+  const filePath = path.join(LOCAL_DIR, key);
+  if (!filePath.startsWith(LOCAL_DIR)) throw new Error('Bad path');
+  return fs.readFile(filePath);
+}

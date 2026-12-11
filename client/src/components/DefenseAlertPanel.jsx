@@ -302,6 +302,21 @@ export function DefenseAlertPanel({
             {report.report.summary?.alertsCount ?? 0} · Max severity:{' '}
             <code>{report.report.summary?.maxSeverity || 'none'}</code>
           </p>
+          {Array.isArray(report.report.postCallAnalysis) && report.report.postCallAnalysis.length > 0 && (
+            <div className="defense-doc-summary small">
+              <strong>Post-call Deepfake Analysis:</strong>
+              <ul className="defense-check-list">
+                {report.report.postCallAnalysis.map((pc, i) => (
+                  <li key={`${pc.detector}-${i}`}>
+                    <span className={`badge ${pc.passed ? 'badge-approved' : 'badge-rejected'}`}>
+                      {pc.passed ? 'CLEAR' : (pc.severity || 'FLAG').toUpperCase()}
+                    </span>{' '}
+                    <code>{pc.detector}</code> ({pc.score}) — {pc.message}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
           {Array.isArray(report.report.documentChecks) && report.report.documentChecks.length > 0 && (
             <div className="defense-doc-summary small">
               <strong>Identity &amp; Document Checks:</strong>{' '}

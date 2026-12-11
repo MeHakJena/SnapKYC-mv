@@ -48,4 +48,14 @@ export class DetectorRegistry {
   runLiveFrame(ctx, sample) {
     return this.runForSample(ctx, sample);
   }
+
+  /** Run all post_call detectors matching sample.kind. */
+  async runPostCall(ctx, sample) {
+    const out = [];
+    for (const detector of this.list('post_call', sample.kind)) {
+      const result = await detector.analyze(ctx, sample);
+      if (result) out.push({ detector, result });
+    }
+    return out;
+  }
 }

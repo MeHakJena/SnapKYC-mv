@@ -34,6 +34,8 @@ console.log(
     {
       sessionId: result.sessionId,
       framesDecoded: result.framesDecoded,
+      firedDetectors: result.firedDetectors,
+      postCallAnalysis: result.postCallAnalysis,
       alertsRaisedOrUpdated: result.alerts.length,
       reportSummary: result.report?.report?.summary,
       report: result.report?.report,
