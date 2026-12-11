@@ -100,7 +100,13 @@ export function buildDefenseReportPdf(report, sha256Hash = '') {
     push('No detector checks recorded.');
   } else {
     for (const row of table) {
-      push(`- ${row.detector} (${row.layer}/${row.mode}, v${row.version}): ${row.passed ? 'PASS' : 'FAIL'} score=${row.score} [${row.reasonCode}]`);
+      const statusStr =
+        row.status === 'not_evaluated' || row.passed === null
+          ? 'NOT EVALUATED'
+          : row.passed
+          ? 'PASS'
+          : 'FAIL';
+      push(`- ${row.detector} (${row.layer}/${row.mode}, v${row.version}): ${statusStr} score=${row.score ?? 'n/a'} [${row.reasonCode}]`);
     }
   }
 

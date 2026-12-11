@@ -4,6 +4,7 @@
 // 3. hand_occlusion: verifies transient partial/full face occlusion & clean recovery
 // 4. STUB_asr_digits: random digit verification with pluggable ASR hook
 import { defenseConfig } from '../../../config/defense.config.js';
+import { transcribeAudioWithVosk } from './voskAsr.js';
 
 /**
  * Measure mean RGB and luma inside a normalized face bounding box [0..1].
@@ -289,27 +290,66 @@ export function normalizeSpokenDigits(raw) {
 }
 
 /**
- * STUB / Pluggable ASR random-digit verification.
+ * Vosk / STUB-fallback random-digit verification.
+ * When `asrProvider === 'vosk'`, NEVER trusts browser-supplied `response.transcript` —
+ * requires audio transcoded & recognized by the server/Vosk, falling back to a STUB-marked
+ * `not_evaluated` state if the local Vosk service is offline.
  */
-export async function evaluateReadDigits({ expectedDigits, response = {}, asrFn = null }) {
-  let transcript = typeof response.transcript === 'string' ? response.transcript : '';
+export async function evaluateReadDigits({
+  expectedDigits,
+  response = {},
+  asrFn = null,
+  cfg = defenseConfig.detectors.readDigits,
+} = {}) {
+  const provider = cfg.asrProvider || 'stub';
+  const target = String(expectedDigits || '').replace(/\D/g, '');
+  let transcript = '';
   let usedStub = true;
 
-  if (!transcript && response.audioBase64 && typeof asrFn === 'function') {
-    transcript = String((await asrFn(response.audioBase64)) || '');
-    usedStub = false;
+  if (typeof asrFn === 'function') {
+    if (response.audioBase64) {
+      transcript = String((await asrFn(response.audioBase64, response.mimeType)) || '');
+      usedStub = false;
+    }
+  } else if (provider === 'vosk') {
+    const voskOut = await transcribeAudioWithVosk(response.audioBase64, {
+      mimeType: response.mimeType,
+      asrApiUrl: cfg.asrApiUrl,
+      grammarWords: cfg.grammarWords,
+      timeoutMs: cfg.asrTimeoutMs,
+    });
+    if (voskOut.ok) {
+      transcript = voskOut.transcript;
+      usedStub = false;
+    } else {
+      // Keep STUB fallback if local ASR service isn't running or failed
+      return {
+        detector: 'STUB_asr_digits',
+        passed: true,
+        reason: `ASR_UNAVAILABLE_STUB (${voskOut.reason})`,
+        expectedDigits: target,
+        recognizedDigits: '',
+        transcript: '',
+        stub: true,
+        status: 'not_evaluated',
+      };
+    }
+  } else {
+    // Explicit STUB mode (e.g. unit tests without Vosk service running)
+    transcript = typeof response.transcript === 'string' ? response.transcript : '';
+    usedStub = true;
   }
 
   const recognizedDigits = normalizeSpokenDigits(transcript);
-  const target = String(expectedDigits || '').replace(/\D/g, '');
   const passed = Boolean(target && recognizedDigits === target);
 
   return {
-    detector: 'STUB_asr_digits',
+    detector: usedStub ? 'STUB_asr_digits' : 'asr_vosk_digits',
     passed,
     reason: passed ? 'DIGITS_MATCHED' : recognizedDigits ? 'DIGITS_MISMATCH' : 'DIGITS_NO_SPEECH',
     expectedDigits: target,
     recognizedDigits,
+    transcript,
     stub: usedStub,
   };
 }

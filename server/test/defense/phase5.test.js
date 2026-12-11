@@ -7,9 +7,8 @@ import { initDb, query } from '../../src/db.js';
 import { DetectorRegistry } from '../../src/defense/registry.js';
 import { createSessionPipeline } from '../../src/defense/pipeline.js';
 import { createDefenseStore } from '../../src/defense/store.js';
-import { createDeepfakeLiveStubDetector } from '../../src/defense/detectors/deepfakeLiveStub.js';
+import { createDeepfakeLiveEffB4Detector, createDeepfakePostCallEffB4Detector } from '../../src/defense/detectors/deepfakeEffB4.js';
 import {
-  createDeepfakeFrameClassifierStubDetector,
   createDeepfakeFreqArtifactsDetector,
   createDeepfakeIdentityDriftDetector,
   createDeepfakeRppgDetector,
@@ -73,29 +72,29 @@ function makeRppgFrames({ coherent = true, count = 10, width = 100, height = 80 
   return frames;
 }
 
-describe('Phase 5 unit tests — live deepfake stub & post-call deepfake suite', () => {
+describe('Phase 5 unit tests — EfficientNet-B4 live & post-call deepfake suite', () => {
   beforeAll(async () => {
     await initDb();
   });
 
-  it('STUB_deepfake_live marks STUB clearly and debounces live alerts (3-of-5)', async () => {
+  it('deepfake_live_effb4 marks missing weights as not_evaluated STUB and debounces live alerts (3-of-5)', async () => {
     let calls = 0;
-    const liveDet = createDeepfakeLiveStubDetector({
+    const liveDet = createDeepfakeLiveEffB4Detector({
       inferenceFn: async () => {
         calls++;
         return calls >= 2 && calls <= 4 ? 0.92 : 0.05;
       },
     });
-    expect(liveDet.name).toBe('STUB_deepfake_live');
+    expect(liveDet.name).toBe('deepfake_live_effb4');
 
-    const defaultStub = createDeepfakeLiveStubDetector();
+    const defaultStub = createDeepfakeLiveEffB4Detector({ modelPath: '/nonexistent/effb4.onnx' });
     const res = await defaultStub.analyze(
       { sessionId: 'df-stub' },
       { kind: 'frame', ...makeSmoothFrame(), timestampMs: 100 }
     );
     expect(res.passed).toBe(true);
-    expect(res.message).toContain('[STUB]');
     expect(res.evidence.stub).toBe(true);
+    expect(res.evidence.status).toBe('not_evaluated');
 
     // Run through pipeline debounce: 3 hits raise 1 alert
     const reg = new DetectorRegistry();
@@ -125,16 +124,18 @@ describe('Phase 5 unit tests — live deepfake stub & post-call deepfake suite',
     pipe.close();
   });
 
-  it('STUB_deepfake_frame_classifier aggregates frame scores and marks STUB cleanly', async () => {
-    const stub = createDeepfakeFrameClassifierStubDetector();
+  it('deepfake_postcall_effb4 aggregates frame scores and falls back cleanly when weights missing', async () => {
+    const stub = createDeepfakePostCallEffB4Detector({ modelPath: '/nonexistent/effb4.onnx' });
+    expect(stub.name).toBe('deepfake_postcall_effb4');
     const stubOut = await stub.analyze(
       { sessionId: 's' },
       { kind: 'frame_sequence', data: { frames: [makeSmoothFrame()] }, timestampMs: 0 }
     );
     expect(stubOut.passed).toBe(true);
-    expect(stubOut.message).toContain('[STUB]');
+    expect(stubOut.evidence.stub).toBe(true);
+    expect(stubOut.evidence.status).toBe('not_evaluated');
 
-    const custom = createDeepfakeFrameClassifierStubDetector({ inferenceFn: async () => 0.85 });
+    const custom = createDeepfakePostCallEffB4Detector({ inferenceFn: async () => 0.85 });
     const flagOut = await custom.analyze(
       { sessionId: 's' },
       { kind: 'frame_sequence', data: { frames: [makeSmoothFrame(), makeSmoothFrame()] }, timestampMs: 0 }

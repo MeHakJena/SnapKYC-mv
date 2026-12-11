@@ -19,11 +19,14 @@ import { createAadhaarEkycStubDetector } from './detectors/aadhaarEkycStub.js';
 import { createFaceMatchDetector, initFaceMatchModel } from './detectors/faceMatch.js';
 import { createIdentityDataMatchDetector } from './detectors/nameMatch.js';
 import { createIdentityDedupeDetector } from './detectors/identityDedupe.js';
-import { createPassivePadStubDetector } from './detectors/passivePadStub.js';
+import { createPassivePadDetector, initPassivePadModels } from './detectors/passivePad.js';
 import { createScreenReplayDetector } from './detectors/screenReplay.js';
-import { createDeepfakeLiveStubDetector } from './detectors/deepfakeLiveStub.js';
 import {
-  createDeepfakeFrameClassifierStubDetector,
+  createDeepfakeLiveEffB4Detector,
+  createDeepfakePostCallEffB4Detector,
+  initDeepfakeEffB4Model,
+} from './detectors/deepfakeEffB4.js';
+import {
   createDeepfakeFreqArtifactsDetector,
   createDeepfakeIdentityDriftDetector,
   createDeepfakeRppgDetector,
@@ -43,10 +46,10 @@ registry.register(createAadhaarEkycStubDetector());
 registry.register(createFaceMatchDetector());
 registry.register(createIdentityDataMatchDetector());
 registry.register(createIdentityDedupeDetector());
-registry.register(createPassivePadStubDetector());
+registry.register(createPassivePadDetector());
 registry.register(createScreenReplayDetector());
-registry.register(createDeepfakeLiveStubDetector());
-registry.register(createDeepfakeFrameClassifierStubDetector());
+registry.register(createDeepfakeLiveEffB4Detector());
+registry.register(createDeepfakePostCallEffB4Detector());
 registry.register(createDeepfakeFreqArtifactsDetector());
 registry.register(createDeepfakeIdentityDriftDetector());
 registry.register(createDeepfakeRppgDetector());
@@ -110,9 +113,20 @@ export async function initDefense() {
     // Load only the primary live face_count model at boot; headPose & faceMatch lazy-load on demand
     // to keep RSS comfortably inside Render's 512 MB limit.
     const faceRes = await initFaceCountModel();
+    const [padRes, dfRes] = await Promise.all([
+      initPassivePadModels().catch(() => ({})),
+      initDeepfakeEffB4Model().catch(() => ({})),
+    ]);
+    const localModels = [
+      padRes?.session27 || padRes?.session40 ? 'minifasnet' : null,
+      padRes?.session128 ? 'mini128' : null,
+      dfRes?.session ? 'effb4' : null,
+    ].filter(Boolean);
     coldStartMs = Date.now() - t0;
     initialized = true;
-    console.log(`[defense] Ready (face_count=${faceRes.loadMs}ms, lazy=head_pose+face_match)`);
+    console.log(
+      `[defense] Ready (face_count=${faceRes.loadMs}ms, local=${localModels.length ? localModels.join('+') : 'none'}, lazy=head_pose+face_match)`
+    );
   } catch (err) {
     console.error('[defense] Failed to initialize ONNX models:', err.message);
   }

@@ -127,7 +127,22 @@ export const defenseConfig = {
     },
 
     passivePad: {
+      variant: process.env.DEFENSE_PAD_VARIANT || 'minifasnet', // 'minifasnet' | 'mini128' | 'both'
       modelPath: process.env.DEFENSE_PAD_MODEL_PATH || '',
+      model27Path:
+        process.env.DEFENSE_PAD_27_MODEL_PATH ||
+        fileURLToPath(new URL('../models/local/2.7_80x80_MiniFASNetV2.onnx', import.meta.url)),
+      model40Path:
+        process.env.DEFENSE_PAD_40_MODEL_PATH ||
+        fileURLToPath(new URL('../models/local/4_0_0_80x80_MiniFASNetV1SE.onnx', import.meta.url)),
+      mini128Path:
+        process.env.DEFENSE_PAD_MINI128_MODEL_PATH ||
+        fileURLToPath(new URL('../models/local/minifas_128.onnx', import.meta.url)),
+      scale27: 2.7,
+      scale40: 4.0,
+      mini128Scale: 1.5,
+      mini128Size: 128,
+      intraOpNumThreads: 1,
       threshold: Number(process.env.DEFENSE_PAD_THRESHOLD || 0.5),
       stubClearScore: 0.05,
     },
@@ -158,8 +173,10 @@ export const defenseConfig = {
 
     readDigits: {
       digitCount: 4,
-      asrProvider: process.env.DEFENSE_ASR_PROVIDER || 'stub',
-      asrApiUrl: process.env.ASR_API_URL || '',
+      asrProvider: process.env.DEFENSE_ASR_PROVIDER || 'stub', // 'vosk' | 'stub'
+      asrApiUrl: process.env.ASR_API_URL || 'http://127.0.0.1:5055',
+      asrTimeoutMs: Number(process.env.ASR_TIMEOUT_MS || 8000),
+      grammarWords: ['zero', 'oh', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine'],
       failScore: 0.9,
     },
 
@@ -171,14 +188,30 @@ export const defenseConfig = {
     },
 
     deepfakeLive: {
-      modelPath: process.env.DEFENSE_DEEPFAKE_LIVE_MODEL_PATH || '',
+      modelPath:
+        process.env.DEFENSE_DEEPFAKE_LIVE_MODEL_PATH ||
+        process.env.DEFENSE_DEEPFAKE_EFFB4_MODEL_PATH ||
+        fileURLToPath(new URL('../models/local/deepfakebench_effb4.onnx', import.meta.url)),
       threshold: Number(process.env.DEFENSE_DEEPFAKE_LIVE_THRESHOLD || 0.6),
+      inputSize: 256,
+      cropScale: 1.3,
+      mean: [0.5, 0.5, 0.5],
+      std: [0.5, 0.5, 0.5],
+      intraOpNumThreads: 1,
       stubClearScore: 0.04,
     },
 
     deepfakePostCall: {
-      frameClassifierModelPath: process.env.DEFENSE_DEEPFAKE_FRAME_MODEL_PATH || '',
-      frameClassifierThreshold: Number(process.env.DEFENSE_DEEPFAKE_FRAME_THRESHOLD || 0.6),
+      frameClassifierModelPath:
+        process.env.DEFENSE_DEEPFAKE_FRAME_MODEL_PATH ||
+        process.env.DEFENSE_DEEPFAKE_EFFB4_MODEL_PATH ||
+        fileURLToPath(new URL('../models/local/deepfakebench_effb4.onnx', import.meta.url)),
+      frameClassifierThreshold: Number(process.env.DEFENSE_DEEPFAKE_FRAME_THRESHOLD || 0.55),
+      inputSize: 256,
+      cropScale: 1.3,
+      mean: [0.5, 0.5, 0.5],
+      std: [0.5, 0.5, 0.5],
+      intraOpNumThreads: 1,
       freqArtifactThreshold: 0.45,
       freqScore: 0.82,
       minMeanPairwiseCosine: Number(process.env.DEFENSE_ID_DRIFT_MIN_COSINE || 0.48),
@@ -238,16 +271,20 @@ export const defenseConfig = {
       face_match_1to1: 3.1,
       identity_dedupe: 3.0,
       deepfake_identity_drift: 2.6,
+      deepfake_live_effb4: 2.2,
+      deepfake_postcall_effb4: 2.2,
       STUB_deepfake_live: 2.2,
       STUB_deepfake_frame_classifier: 2.2,
       deepfake_freq_artifacts: 1.8,
       deepfake_rppg_coherence: 1.5,
       screen_replay_heuristic: 1.8,
+      passive_pad_minifasnet: 1.9,
       STUB_passive_pad: 1.9,
       head_pose: 2.2,
       closer_farther: 2.0,
       screen_flash: 2.4,
       hand_occlusion: 1.9,
+      asr_vosk_digits: 1.8,
       STUB_asr_digits: 1.8,
       doc_ocr: 2.1,
       identity_data_match: 2.0,

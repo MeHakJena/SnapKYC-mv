@@ -116,15 +116,17 @@ function challengeFailureMeta(type, evalResult) {
         message: `Hand-occlusion tracking check failed (${evalResult.reason})`,
         suggestedAction: 'Face tracking failed or customer did not occlude face — inspect closely',
       };
-    case 'read_digits':
+    case 'read_digits': {
+      const usedStub = evalResult?.stub !== false;
       return {
-        detector: 'STUB_asr_digits',
-        version: '1.0.0-STUB',
+        detector: usedStub ? 'STUB_asr_digits' : 'asr_vosk_digits',
+        version: usedStub ? '1.0.0-STUB' : '2.0.0',
         score: defenseConfig.detectors.readDigits.failScore,
         reasonCode: 'READ_DIGITS_FAILED',
         message: `Random digit speech challenge failed (${evalResult.reason})`,
         suggestedAction: 'Verify spoken digits live on audio before continuing',
       };
+    }
     case 'id_capture':
       return {
         detector: 'guided_id_capture',
@@ -514,6 +516,29 @@ export async function submitChallengeResponse({ sessionId, challengeId, response
 
   if (!evalResult.passed) {
     await emitChallengeFailure(sessionId, challengeId, ch.type, evalResult, baseUrl);
+  } else if (ch.type === 'read_digits') {
+    const usedStub = evalResult.stub !== false;
+    await getDefenseStore()
+      .saveDefenseEvent(sessionId, 'pad', 'live', {
+        detector: evalResult.detector || (usedStub ? 'STUB_asr_digits' : 'asr_vosk_digits'),
+        version: usedStub ? '1.0.0-STUB' : '2.0.0',
+        score: 0,
+        passed: true,
+        severity: null,
+        reasonCode: usedStub ? 'STUB_ASR_DIGITS_VERIFIED' : 'READ_DIGITS_VERIFIED',
+        message: usedStub
+          ? `[STUB] Random digit challenge evaluated (${evalResult.reason})`
+          : `Vosk ASR verified spoken digits: ${evalResult.recognizedDigits}`,
+        suggestedAction: null,
+        evidence: {
+          challengeId,
+          stub: usedStub,
+          ...(evalResult.status ? { status: evalResult.status } : {}),
+          recognizedDigits: evalResult.recognizedDigits,
+        },
+        timestampMs: 0,
+      })
+      .catch(() => {});
   }
 
   const latencyMs = Math.max(0, now.getTime() - new Date(ch.issued_at).getTime());

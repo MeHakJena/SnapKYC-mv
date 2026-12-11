@@ -172,10 +172,20 @@ export async function simulateVideoFile({
   });
 
   const report = await pipeline.finalize();
+  const checkTable = report?.report?.explainability?.checkTable || [];
+  const detectorScores = checkTable.map((row) => ({
+    detector: row.detector,
+    layer: row.layer,
+    mode: row.mode,
+    status: row.status || (row.passed ? 'passed' : 'failed'),
+    score: row.score,
+    reasonCode: row.reasonCode,
+  }));
   return {
     sessionId,
     framesDecoded,
     alerts,
+    detectorScores,
     firedDetectors: report?.report?.firedDetectors || [],
     postCallAnalysis: report?.report?.postCallAnalysis || [],
     report,

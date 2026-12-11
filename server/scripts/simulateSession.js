@@ -34,10 +34,13 @@ console.log(
     {
       sessionId: result.sessionId,
       framesDecoded: result.framesDecoded,
+      detectorScores: result.detectorScores,
       firedDetectors: result.firedDetectors,
       postCallAnalysis: result.postCallAnalysis,
       alertsRaisedOrUpdated: result.alerts.length,
       reportSummary: result.report?.report?.summary,
+      recommendation: result.report?.report?.explainability?.recommendation,
+      riskScore: result.report?.report?.explainability?.riskScore,
       report: result.report?.report,
     },
     null,

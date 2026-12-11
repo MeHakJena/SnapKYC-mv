@@ -3,7 +3,7 @@ import request from 'supertest';
 import { initDb } from '../../src/db.js';
 import { config } from '../../src/config.js';
 import { createApp } from '../../src/app.js';
-import { createPassivePadStubDetector } from '../../src/defense/detectors/passivePadStub.js';
+import { createPassivePadDetector } from '../../src/defense/detectors/passivePad.js';
 import { createScreenReplayDetector } from '../../src/defense/detectors/screenReplay.js';
 import {
   evaluateCloserFarther,
@@ -64,18 +64,18 @@ function makeBezelFrameRgb(width = 160, height = 120) {
   return buf;
 }
 
-describe('Phase 4 unit tests — Passive PAD stub, moire/bezel replay heuristics', () => {
-  it('STUB_passive_pad implements Detector protocol, clearly marks STUB, and supports custom model hook', async () => {
-    const stubDet = createPassivePadStubDetector();
-    expect(stubDet.name).toBe('STUB_passive_pad');
+describe('Phase 4 unit tests — Passive PAD (MiniFASNet), moire/bezel replay heuristics', () => {
+  it('passive_pad_minifasnet implements Detector protocol, marks missing local weights as STUB/not_evaluated, and supports custom inferenceFn', async () => {
+    const det = createPassivePadDetector({ model27Path: '/nonexistent/2.7.onnx', model40Path: '/nonexistent/4.0.onnx' });
+    expect(det.name).toBe('passive_pad_minifasnet');
 
     const rgb = makeNaturalFrameRgb();
-    const clear = await stubDet.analyze({ sessionId: 's1' }, { kind: 'frame', rgb, width: 160, height: 120, timestampMs: 100 });
-    expect(clear.passed).toBe(true);
-    expect(clear.message).toContain('[STUB]');
-    expect(clear.evidence.stub).toBe(true);
+    const fallback = await det.analyze({ sessionId: 's1' }, { kind: 'frame', rgb, width: 160, height: 120, timestampMs: 100 });
+    expect(fallback.passed).toBe(true);
+    expect(fallback.evidence.stub).toBe(true);
+    expect(fallback.evidence.status).toBe('not_evaluated');
 
-    const customDet = createPassivePadStubDetector({ inferenceFn: async () => 0.91 });
+    const customDet = createPassivePadDetector({ inferenceFn: async () => 0.91 });
     const spoof = await customDet.analyze({ sessionId: 's1' }, { kind: 'frame', rgb, width: 160, height: 120, timestampMs: 200 });
     expect(spoof.passed).toBe(false);
     expect(spoof.severity).toBe('critical');
@@ -200,10 +200,11 @@ describe('Phase 4 unit tests — Liveness challenges (closer/farther, screen-fla
     expect(noOcclusion.reason).toBe('NO_OCCLUSION_DETECTED');
   });
 
-  it('STUB_asr_digits validates spoken digits cleanly and marks stub usage', async () => {
+  it('evaluateReadDigits validates spoken digits cleanly and supports stub fallback mode', async () => {
     const match = await evaluateReadDigits({
       expectedDigits: '4819',
       response: { transcript: 'four 8 one nine' },
+      cfg: { asrProvider: 'stub' },
     });
     expect(match.detector).toBe('STUB_asr_digits');
     expect(match.passed).toBe(true);
@@ -212,6 +213,7 @@ describe('Phase 4 unit tests — Liveness challenges (closer/farther, screen-fla
     const mismatch = await evaluateReadDigits({
       expectedDigits: '4819',
       response: { transcript: '1234' },
+      cfg: { asrProvider: 'stub' },
     });
     expect(mismatch.passed).toBe(false);
     expect(mismatch.reason).toBe('DIGITS_MISMATCH');

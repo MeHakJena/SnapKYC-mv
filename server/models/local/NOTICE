@@ -1,0 +1,24 @@
+THIRD-PARTY RESEARCH MODEL NOTICE
+
+All model files in `server/models/local/` are provided solely for local research
+and proof-of-concept evaluation of SnapKYC MV. Replace every research-only
+checkpoint before any commercial or production deployment.
+
+1. Silent-Face-Anti-Spoofing (MiniFASNetV2 & MiniFASNetV1SE)
+   Source: https://github.com/minivision-ai/Silent-Face-Anti-Spoofing
+   ONNX Mirror: https://github.com/QingHeYang/Silent-Face-Anti-Spoofing-onnx
+   License: Apache License 2.0
+
+2. Face-AntiSpoof-ONNX (optional 128x128 comparison model)
+   Source: https://github.com/facenox/face-antispoof-onnx
+   License: MIT License
+
+3. DeepfakeBench EfficientNet-B4 (`effnb4_best.pth`)
+   Source: https://github.com/SCLBD/DeepfakeBench
+   License: Creative Commons Attribution-NonCommercial 4.0 International (CC BY-NC 4.0)
+   Restriction: NON-COMMERCIAL RESEARCH USE ONLY. Do not commit weights to
+   public repositories or deploy commercially.
+
+4. Vosk Small English Model (`vosk-model-small-en-us-0.15`)
+   Source: https://alphacephei.com/vosk/models
+   License: Apache License 2.0

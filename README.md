@@ -79,6 +79,57 @@ npm test                  # 14 tests, incl. maker-checker
 Local demo password is `demo123`. Use separate tabs/windows for customer, agent and reviewer (logins are per tab).
 Camera and location only work on `localhost` or HTTPS.
 
+## Run the full demo locally (LiveKit + PAD + Deepfake + Vosk ASR)
+
+Running the full local research stack activates live `passive_pad_minifasnet`, `deepfake_live_effb4` / `deepfake_postcall_effb4`, Guided ID Capture, and local Vosk speech verification (`read_digits`).
+
+### 1. Download local research models (git-ignored)
+All weights download into `server/models/local/` (excluded from git; DeepfakeBench is CC BY-NC 4.0 research-only):
+
+```bash
+pip3 install torch onnx onnxruntime efficientnet-pytorch pyyaml vosk
+python3 tools/download_models.py
+python3 tools/export_deepfakebench_onnx.py
+```
+
+*(Optional comparison model: pass `--with-mini128` to `download_models.py` and set `DEFENSE_PAD_VARIANT=both` or `mini128`.)*
+
+### 2. Configure `server/.env`
+Copy `server/.env.example` to `server/.env` and set:
+
+```dotenv
+DEFENSE_LAYER_ENABLED=true
+LIVEKIT_URL=wss://<your-project>.livekit.cloud
+LIVEKIT_API_KEY=<your-livekit-api-key>
+LIVEKIT_API_SECRET=<your-livekit-api-secret>
+
+# Local research models & Vosk ASR
+DEFENSE_PAD_VARIANT=minifasnet
+DEFENSE_ASR_PROVIDER=vosk
+ASR_API_URL=http://127.0.0.1:5055
+```
+
+### 3. Start services (three terminals)
+
+```bash
+# Terminal 1: Local Vosk digit ASR service (127.0.0.1:5055)
+python3 tools/asr_server.py
+
+# Terminal 2: Node backend (http://localhost:4000)
+npm run dev:server
+
+# Terminal 3: React client (http://localhost:5173)
+npm run dev:client
+```
+
+### 4. Score recorded / red-team videos offline
+
+```bash
+node server/scripts/simulateSession.js path/to/video.mp4
+```
+
+Outputs per-detector scores (`detectorScores`, including `passive_pad_minifasnet`, `deepfake_live_effb4`, `deepfake_postcall_effb4`), alerts raised, and fused risk recommendation.
+
 ## Deploy (all free tiers)
 
 1. **Supabase**: new project. Storage → create a **private** bucket `kyc-media`. Copy the **Session pooler** connection

@@ -278,6 +278,9 @@ function CallStep({ saved, onFinished, onLeft, refresh }) {
   const [idRequest, setIdRequest] = useState(null);
   const [idHint, setIdHint] = useState('');
   const [idUploading, setIdUploading] = useState(false);
+  const [digitsChallenge, setDigitsChallenge] = useState(null);
+  const [digitsRecording, setDigitsRecording] = useState(false);
+  const [digitsSubmitting, setDigitsSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [isMuted, setIsMuted] = useState(false);
   const [isVideoOff, setIsVideoOff] = useState(false);
@@ -287,6 +290,93 @@ function CallStep({ saved, onFinished, onLeft, refresh }) {
   const idVideoRef = useRef(null);
   const activeIdRequestRef = useRef(null);
   const capturedIdsRef = useRef(new Set());
+  const localStreamRef = useRef(null);
+  const audioRecorderRef = useRef(null);
+  const audioChunksRef = useRef([]);
+
+  const submitDigitsAudioBlob = useCallback(
+    async (challengeId, blob, mimeType) => {
+      const nonce = saved.joinNonce || saved.nonce;
+      if (!nonce || !challengeId || !blob || blob.size === 0) return;
+      setDigitsSubmitting(true);
+      try {
+        const audioBase64 = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => {
+            const res = String(reader.result || '');
+            const idx = res.indexOf(',');
+            resolve(idx >= 0 ? res.slice(idx + 1) : res);
+          };
+          reader.onerror = () => reject(new Error('Could not read recorded audio'));
+          reader.readAsDataURL(blob);
+        });
+        seqRef.current += 1;
+        await api(`/api/defense/sessions/${saved.sessionId}/challenges/${challengeId}/respond`, {
+          method: 'POST',
+          secret: saved.secret,
+          body: {
+            sessionId: saved.sessionId,
+            nonce,
+            seq: seqRef.current,
+            clientTs: Date.now(),
+            response: { audioBase64, mimeType },
+          },
+        });
+        setDigitsChallenge(null);
+        setChallengePrompt(null);
+      } catch (err) {
+        setError(err.message);
+      } finally {
+        setDigitsSubmitting(false);
+      }
+    },
+    [saved.sessionId, saved.secret, saved.joinNonce, saved.nonce]
+  );
+
+  const stopDigitsRecording = useCallback(() => {
+    try {
+      if (audioRecorderRef.current && audioRecorderRef.current.state !== 'inactive') {
+        audioRecorderRef.current.stop();
+      }
+    } catch {}
+  }, []);
+
+  const startDigitsRecording = useCallback(
+    (ch) => {
+      const s = localStreamRef.current;
+      const audioTracks = s?.getAudioTracks?.() || [];
+      if (audioTracks.length === 0 || typeof MediaRecorder === 'undefined') return;
+      try {
+        const audioOnlyStream = new MediaStream([audioTracks[0]]);
+        const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+          ? 'audio/webm;codecs=opus'
+          : MediaRecorder.isTypeSupported('audio/webm')
+          ? 'audio/webm'
+          : '';
+        const rec = mimeType ? new MediaRecorder(audioOnlyStream, { mimeType }) : new MediaRecorder(audioOnlyStream);
+        audioChunksRef.current = [];
+        rec.ondataavailable = (ev) => {
+          if (ev.data && ev.data.size > 0) audioChunksRef.current.push(ev.data);
+        };
+        rec.onstop = () => {
+          setDigitsRecording(false);
+          const finalType = rec.mimeType || mimeType || 'audio/webm';
+          const blob = new Blob(audioChunksRef.current, { type: finalType });
+          audioRecorderRef.current = null;
+          submitDigitsAudioBlob(ch.challengeId, blob, finalType);
+        };
+        audioRecorderRef.current = rec;
+        rec.start(250);
+        setDigitsRecording(true);
+        setTimeout(() => {
+          if (audioRecorderRef.current === rec && rec.state === 'recording') {
+            rec.stop();
+          }
+        }, 5500);
+      } catch {}
+    },
+    [submitDigitsAudioBlob]
+  );
 
   const uploadGuidedIdCrop = useCallback(
     async (req) => {
@@ -358,6 +448,7 @@ function CallStep({ saved, onFinished, onLeft, refresh }) {
       try {
         stream = await getCamera();
         if (cancelled) return stopStream(stream);
+        localStreamRef.current = stream;
         setLocal(stream);
         const call = await startCall({
           role: 'customer',
@@ -377,6 +468,8 @@ function CallStep({ saved, onFinished, onLeft, refresh }) {
               setChallengePrompt(`Please move your face in order: ${p.sequence.join(', then ')}`);
             } else if (ch?.type === 'read_digits' && p.digits) {
               setChallengePrompt(`Please read these digits aloud clearly: ${p.digits.split('').join(' ')}`);
+              setDigitsChallenge({ challengeId: ch.challengeId, digits: p.digits });
+              startDigitsRecording(ch);
             } else if (ch?.type === 'hand_occlusion') {
               setChallengePrompt(p.prompt || 'Briefly cover half your face with your hand, then remove it.');
             } else if (ch?.type === 'screen_flash' && p.colors?.length) {
@@ -432,6 +525,8 @@ function CallStep({ saved, onFinished, onLeft, refresh }) {
           onChallengeDone: (ev) => {
             setChallengePrompt(null);
             setFlashColor(null);
+            setDigitsChallenge(null);
+            setDigitsRecording(false);
             if (!ev?.challengeId || activeIdRequestRef.current?.challengeId === ev.challengeId) {
               activeIdRequestRef.current = null;
               setIdRequest(null);
@@ -596,7 +691,21 @@ function CallStep({ saved, onFinished, onLeft, refresh }) {
           <strong>ID Capture:</strong> {idHint || idRequest.prompt || 'Hold your ID inside the box'}
         </div>
       )}
-      {!idRequest && challengePrompt && <div className="alert alert-ok">{challengePrompt}</div>}
+      {!idRequest && challengePrompt && (
+        <div className="alert alert-ok row between">
+          <span>{challengePrompt}</span>
+          {digitsChallenge && (
+            <button
+              type="button"
+              className="btn small primary"
+              disabled={digitsSubmitting || !digitsRecording}
+              onClick={stopDigitsRecording}
+            >
+              {digitsSubmitting ? 'Verifying speech…' : digitsRecording ? 'Done speaking' : 'Recording…'}
+            </button>
+          )}
+        </div>
+      )}
       <div className={`status-line ${state === 'connected' ? 'ok' : ''}`}>
         {state === 'connected' && <span className="rec-dot" />} {message}
       </div>

@@ -170,7 +170,7 @@ export function DefenseAlertPanel({
                   <option value="closer_farther">Move Closer / Farther</option>
                   <option value="screen_flash">Screen-Flash Sync</option>
                   <option value="hand_occlusion">Hand Occlusion</option>
-                  <option value="read_digits">Read Random Digits (STUB)</option>
+                  <option value="read_digits">Read Random Digits (Vosk ASR)</option>
                 </select>
                 <button
                   type="button"
@@ -440,10 +440,23 @@ export function DefenseAlertPanel({
               <ul className="defense-check-list">
                 {report.report.checkTable.map((row, idx) => (
                   <li key={`${row.detector}-${idx}`}>
-                    <span className={`badge ${row.passed ? 'badge-approved' : 'badge-rejected'}`}>
-                      {row.passed ? 'PASS' : 'FAIL'}
+                    <span
+                      className={`badge ${
+                        row.status === 'not_evaluated' || row.passed === null
+                          ? 'badge-consented'
+                          : row.passed
+                          ? 'badge-approved'
+                          : 'badge-rejected'
+                      }`}
+                    >
+                      {row.status === 'not_evaluated' || row.passed === null
+                        ? 'NOT EVALUATED'
+                        : row.passed
+                        ? 'PASS'
+                        : 'FAIL'}
                     </span>{' '}
-                    <code>{row.detector}</code> ({row.layer}, v{row.version}): score={row.score} [<code>{row.reasonCode}</code>]
+                    <code>{row.detector}</code> ({row.layer}, v{row.version}):{' '}
+                    {row.score !== null && row.score !== undefined ? `score=${row.score}` : 'not evaluated'} [<code>{row.reasonCode}</code>]
                   </li>
                 ))}
               </ul>

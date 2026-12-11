@@ -1,77 +1,11 @@
 // Phase 5 post-call deepfake detectors (run over the full recording / keyframe sequence):
-// 1. STUB_deepfake_frame_classifier: aggregate frame classifier (pluggable model/stub)
+// 1. deepfake_postcall_effb4 (from ./deepfakeEffB4.js)
 // 2. deepfake_freq_artifacts: GAN checkerboard upsampling & face-boundary seam discontinuities
 // 3. deepfake_identity_drift: temporal MobileFaceNet identity-embedding cosine drift across frames
 // 4. deepfake_rppg_coherence: bilateral cheek CHROM rPPG pulse coherence across frames
 import { defenseConfig } from '../../../config/defense.config.js';
 import { cosineSimilarity, extractEmbeddingFromRgb } from './faceMatch.js';
-
-/**
- * 1. Post-call aggregate frame classifier (STUB unless custom inferenceFn/model supplied).
- */
-export function createDeepfakeFrameClassifierStubDetector({ modelPath, inferenceFn } = {}) {
-  const cfg = defenseConfig.detectors.deepfakePostCall;
-  const configuredPath = modelPath || cfg.frameClassifierModelPath || '';
-
-  return {
-    name: 'STUB_deepfake_frame_classifier',
-    layer: 'deepfake',
-    mode: 'post_call',
-    sampleKinds: ['frame_sequence'],
-    version: '1.0.0-STUB',
-
-    async analyze(_ctx, sample) {
-      if (!sample || sample.kind !== 'frame_sequence') {
-        throw new Error('STUB_deepfake_frame_classifier expects a frame_sequence sample');
-      }
-      const frames = sample.data?.frames || [];
-      const timestampMs = sample.timestampMs || 0;
-
-      if (typeof inferenceFn === 'function' && frames.length > 0) {
-        const scores = [];
-        for (const f of frames.slice(0, 16)) {
-          const s = await inferenceFn(f);
-          scores.push(Math.max(0, Math.min(1, s)));
-        }
-        const meanScore = Number((scores.reduce((a, b) => a + b, 0) / scores.length).toFixed(4));
-        const maxScore = Number(Math.max(...scores).toFixed(4));
-        const flagged = meanScore >= cfg.frameClassifierThreshold;
-        return {
-          detector: 'STUB_deepfake_frame_classifier',
-          version: '1.0.0-STUB',
-          score: meanScore,
-          passed: !flagged,
-          severity: flagged ? 'critical' : null,
-          reasonCode: flagged ? 'DEEPFAKE_POSTCALL_DETECTED' : 'DEEPFAKE_POSTCALL_CLEAR',
-          message: flagged
-            ? `Post-call deepfake frame classifier flagged video (mean=${meanScore}, max=${maxScore})`
-            : `Post-call frame classifier clear (mean=${meanScore})`,
-          suggestedAction: flagged ? 'Reject session — strong synthetic video classifier signal' : null,
-          evidence: { stub: false, framesAnalyzed: scores.length, meanScore, maxScore },
-          timestampMs,
-        };
-      }
-
-      return {
-        detector: 'STUB_deepfake_frame_classifier',
-        version: '1.0.0-STUB',
-        score: 0.04,
-        passed: true,
-        severity: null,
-        reasonCode: 'STUB_DEEPFAKE_FRAME_CLEAR',
-        message: `[STUB] Post-call deepfake classifier analyzed ${frames.length} frames (model not loaded)`,
-        suggestedAction: null,
-        evidence: {
-          stub: true,
-          framesAnalyzed: frames.length,
-          modelConfigured: Boolean(configuredPath),
-          requiresProductionModel: 'Supply full-video frame classifier via DEFENSE_DEEPFAKE_FRAME_MODEL_PATH',
-        },
-        timestampMs,
-      };
-    },
-  };
-}
+export { createDeepfakePostCallEffB4Detector } from './deepfakeEffB4.js';
 
 /**
  * Pure helper: measure GAN checkerboard / high-frequency Laplacian vs smooth energy inside face ROI

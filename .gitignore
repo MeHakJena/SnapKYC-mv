@@ -6,8 +6,11 @@ server/node_modules/
 # Production build
 client/dist/
 
-# Local data & storage files
+# Local data & research models (weights excluded; cards/notice kept)
 server/data/
+server/models/local/*
+!server/models/local/MODEL_CARD.md
+!server/models/local/NOTICE
 
 # Environment variables
 .env
