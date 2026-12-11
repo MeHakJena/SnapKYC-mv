@@ -244,7 +244,7 @@ describe('Phase 5 E2E red-team simulation (simulateVideoFile + firedDetectors re
       expect(simRes.firedDetectors.length).toBeGreaterThan(0);
       expect(Array.isArray(simRes.postCallAnalysis)).toBe(true);
       expect(simRes.postCallAnalysis.length).toBeGreaterThanOrEqual(4);
-      expect(simRes.report?.report?.schemaVersion).toBe('1.0.0-phase5');
+      expect(simRes.report?.report?.schemaVersion).toMatch(/^1\.0\.0/);
     } finally {
       await fs.unlink(tmpMp4).catch(() => {});
     }

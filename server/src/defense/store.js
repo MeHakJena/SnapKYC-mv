@@ -2,7 +2,14 @@
 // Uses the backend Postgres pool (service role / direct DB) and Supabase Storage for thumbnails.
 import crypto from 'node:crypto';
 import { query as defaultQuery, getSession as defaultGetSession } from '../db.js';
-import { saveFile as defaultSaveFile, viewUrl as defaultViewUrl } from '../storage.js';
+import {
+  saveFile as defaultSaveFile,
+  viewUrl as defaultViewUrl,
+  readFileBuffer as defaultReadFileBuffer,
+} from '../storage.js';
+import { evaluateSessionRisk } from './riskEngine.js';
+import { buildDefenseReportPdf } from './pdfReport.js';
+import { generateGroundedAiSummary } from './llmSummary.js';
 
 const SEVERITY_ORDER = { info: 1, warning: 2, critical: 3 };
 
@@ -14,6 +21,7 @@ export function createDefenseStore(deps = {}) {
   const getSession = deps.getSession || defaultGetSession;
   const saveFile = deps.saveFile || defaultSaveFile;
   const viewUrl = deps.viewUrl || defaultViewUrl;
+  const readFileBuffer = deps.readFileBuffer || defaultReadFileBuffer;
 
   async function saveDefenseEvent(sessionId, layer, mode, result) {
     const id = crypto.randomUUID();
@@ -389,22 +397,87 @@ export function createDefenseStore(deps = {}) {
         evidence: e.evidence,
       }));
 
+    // Phase 6: Risk Fusion + SHAP-style explainability + check-by-check table
+    const explainability = evaluateSessionRisk({ events, alerts, challenges });
+
+    // Recording SHA-256 integrity hash (if recording saved and retrievable)
+    let recordingSha256 = null;
+    if (session.recording_key) {
+      try {
+        const recBuf = await readFileBuffer(session.recording_key);
+        if (recBuf?.length) {
+          recordingSha256 = crypto.createHash('sha256').update(recBuf).digest('hex');
+        }
+      } catch {}
+    }
+
+    const identityChecks = events
+      .filter((e) => ['face_match_1to1', 'identity_data_match', 'identity_dedupe'].includes(e.detector))
+      .map((e) => ({
+        detector: e.detector,
+        score: e.score,
+        passed: e.passed,
+        reasonCode: e.reason_code,
+        message: e.message,
+        evidence: e.evidence,
+      }));
+
+    const flagTimeline = alerts.map((a) => ({
+      alertId: a.alertId,
+      tOffsetMs: a.tOffsetMs,
+      severity: a.severity,
+      reasonCode: a.reasonCode,
+      detector: a.detector,
+      message: a.message,
+      status: a.status,
+      evidenceThumbnailUrl: a.evidenceThumbnailUrl || null,
+    }));
+
+    const finalDecision = session.reviewer_decision || session.agent_decision || null;
+    const systemRec = explainability.recommendation;
+    const agreedWithCopilot =
+      finalDecision === null
+        ? null
+        : systemRec === 'approve'
+        ? finalDecision === 'approve'
+        : systemRec === 'reject'
+        ? finalDecision === 'reject'
+        : true; // 'review' leaves judgment to officer
+
+    const { rows: decisionLogs } = await query(
+      `SELECT actor_id, detail, created_at FROM events
+       WHERE session_id = $1 AND action = 'copilot_decision_logged'
+       ORDER BY created_at DESC LIMIT 5`,
+      [sessionId]
+    ).catch(() => ({ rows: [] }));
+
+    const sessionDetails = {
+      status: session.status,
+      agentId: session.agent_id,
+      agentDecision: session.agent_decision || null,
+      agentNote: session.agent_note || null,
+      reviewerId: session.reviewer_id,
+      reviewerDecision: session.reviewer_decision || null,
+      reviewerReason: session.reviewer_reason || null,
+      kycName: session.kyc_name,
+      idLast4: session.id_last4,
+      inIndia: session.in_india,
+      locationPlace: session.location_place || null,
+      idDocumentUrl: session.id_document_key ? await viewUrl(session.id_document_key, baseUrl) : null,
+      createdAt: session.created_at,
+    };
+
     const reportJson = {
-      schemaVersion: '1.0.0-phase5',
+      schemaVersion: '1.0.0-phase6',
       sessionId,
       generatedAt: new Date().toISOString(),
-      sessionInfo: {
-        status: session.status,
-        agentId: session.agent_id,
-        reviewerId: session.reviewer_id,
-        kycName: session.kyc_name,
-        idLast4: session.id_last4,
-        inIndia: session.in_india,
-        locationPlace: session.location_place || null,
-        idDocumentUrl: session.id_document_key ? await viewUrl(session.id_document_key, baseUrl) : null,
-        createdAt: session.created_at,
-      },
+      trustTier: explainability.trustTier,
+      sessionInfo: sessionDetails,
+      sessionDetails,
       summary: {
+        recommendation: explainability.recommendation,
+        riskScore: explainability.riskScore,
+        riskTier: explainability.riskTier,
         totalEvents: events.length,
         flaggedEvents: events.filter((e) => !e.passed).length,
         alertsCount: alerts.length,
@@ -414,37 +487,74 @@ export function createDefenseStore(deps = {}) {
         firedDetectorsCount: firedDetectors.length,
         maxSeverity,
       },
+      explainability,
+      checkTable: explainability.checkTable,
+      flagTimeline,
       firedDetectors,
       postCallAnalysis,
       alerts,
       officerActions,
       challenges,
       documentChecks,
+      identityChecks,
+      officerDecision: {
+        systemRecommendation: systemRec,
+        agentDecision: session.agent_decision || null,
+        agentNote: session.agent_note || null,
+        reviewerDecision: session.reviewer_decision || null,
+        reviewerReason: session.reviewer_reason || null,
+        agreedWithCopilot,
+        logs: decisionLogs.map((l) => ({
+          officerId: l.actor_id,
+          detail: typeof l.detail === 'string' ? JSON.parse(l.detail) : l.detail,
+          at: l.created_at,
+        })),
+      },
+      audit: {
+        recordingKey: session.recording_key || null,
+        recordingSha256,
+        idDocumentKey: session.id_document_key || null,
+        trustTier: explainability.trustTier,
+      },
       events,
     };
 
+    reportJson.aiSummary = await generateGroundedAiSummary(reportJson);
+
     const serialized = JSON.stringify(reportJson);
     const sha256Hash = crypto.createHash('sha256').update(serialized).digest('hex');
+    reportJson.audit.reportSha256 = sha256Hash;
     const now = new Date();
+
+    let pdfKey = null;
+    try {
+      const pdfBuffer = buildDefenseReportPdf(reportJson, sha256Hash);
+      pdfKey = `${sessionId}/defense-report-${sha256Hash.slice(0, 8)}.pdf`;
+      await saveFile(pdfKey, pdfBuffer, 'application/pdf');
+    } catch (err) {
+      console.warn(`[defense] PDF generation/upload failed for ${sessionId}:`, err.message);
+      pdfKey = null;
+    }
 
     const { rows: existing } = await query('SELECT session_id FROM defense_reports WHERE session_id = $1', [sessionId]);
     if (existing.length) {
       await query(
-        `UPDATE defense_reports SET report_json = $2, sha256_hash = $3, generated_at = $4 WHERE session_id = $1`,
-        [sessionId, serialized, sha256Hash, now]
+        `UPDATE defense_reports SET report_json = $2, pdf_key = COALESCE($3, pdf_key), sha256_hash = $4, generated_at = $5 WHERE session_id = $1`,
+        [sessionId, JSON.stringify(reportJson), pdfKey, sha256Hash, now]
       );
     } else {
       await query(
         `INSERT INTO defense_reports (session_id, report_json, pdf_key, sha256_hash, generated_at)
          VALUES ($1,$2,$3,$4,$5)`,
-        [sessionId, serialized, null, sha256Hash, now]
+        [sessionId, JSON.stringify(reportJson), pdfKey, sha256Hash, now]
       );
     }
 
-    return { sessionId, report: reportJson, sha256Hash, generatedAt: now };
+    const pdfUrl = pdfKey ? await viewUrl(pdfKey, baseUrl).catch(() => null) : null;
+    return { sessionId, report: reportJson, pdfKey, pdfUrl, sha256Hash, generatedAt: now };
   }
 
-  async function getReport(sessionId) {
+  async function getReport(sessionId, baseUrl = '') {
     const { rows } = await query(
       `SELECT session_id, report_json, pdf_key, sha256_hash, generated_at
        FROM defense_reports WHERE session_id = $1`,
@@ -452,10 +562,12 @@ export function createDefenseStore(deps = {}) {
     );
     if (!rows.length) return null;
     const r = rows[0];
+    const pdfUrl = r.pdf_key ? await viewUrl(r.pdf_key, baseUrl).catch(() => null) : null;
     return {
       sessionId: r.session_id,
       report: typeof r.report_json === 'string' ? JSON.parse(r.report_json) : r.report_json,
       pdfKey: r.pdf_key,
+      pdfUrl,
       sha256Hash: r.sha256_hash,
       generatedAt: r.generated_at,
     };

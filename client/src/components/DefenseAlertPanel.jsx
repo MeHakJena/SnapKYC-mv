@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { api } from '../lib/api.js';
+import { api, API_BASE } from '../lib/api.js';
 
 const SEVERITY_RANK = { none: 0, info: 1, warning: 2, critical: 3 };
 const RISK_LABEL = {
@@ -35,8 +35,10 @@ export function DefenseAlertPanel({
   const [busyChallenge, setBusyChallenge] = useState(false);
   const [challengeType, setChallengeType] = useState('head_pose');
   const [busyCapture, setBusyCapture] = useState(false);
+  const [busyPdf, setBusyPdf] = useState(false);
   const [error, setError] = useState('');
   const [showJson, setShowJson] = useState(false);
+  const [showCheckTable, setShowCheckTable] = useState(false);
 
   let maxSeverity = 'none';
   for (const a of alerts) {
@@ -73,6 +75,30 @@ export function DefenseAlertPanel({
       setError(err.message);
     } finally {
       setBusyCapture(false);
+    }
+  }
+
+  async function downloadPdf() {
+    setBusyPdf(true);
+    setError('');
+    try {
+      const res = await fetch(`${API_BASE}/api/defense/sessions/${sessionId}/report.pdf?download=1`, {
+        headers: { Authorization: `Bearer ${staffToken}` },
+      });
+      if (!res.ok) throw new Error(`PDF download failed (${res.status})`);
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `snapkyc-defense-${sessionId.slice(0, 8)}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusyPdf(false);
     }
   }
 
@@ -292,16 +318,95 @@ export function DefenseAlertPanel({
         <div className="defense-report-box">
           <div className="row between">
             <strong>Post-call Defense Report</strong>
-            <button type="button" className="btn link small" onClick={() => setShowJson(!showJson)}>
-              {showJson ? 'Hide JSON' : 'Show JSON'}
-            </button>
+            <div className="row" style={{ gap: 6 }}>
+              <button type="button" className="btn small" disabled={busyPdf} onClick={downloadPdf}>
+                {busyPdf ? 'Preparing PDF…' : 'Download PDF'}
+              </button>
+              <button type="button" className="btn link small" onClick={() => setShowCheckTable(!showCheckTable)}>
+                {showCheckTable ? 'Hide Checks' : 'Checks Table'}
+              </button>
+              <button type="button" className="btn link small" onClick={() => setShowJson(!showJson)}>
+                {showJson ? 'Hide JSON' : 'Show JSON'}
+              </button>
+            </div>
           </div>
+
+          {report.report.explainability && (
+            <div className={`defense-rec-banner rec-${report.report.explainability.recommendation}`}>
+              <div className="row between">
+                <span>
+                  Co-pilot suggests:{' '}
+                  <strong>{String(report.report.explainability.recommendation || 'review').toUpperCase()}</strong>
+                </span>
+                <strong>
+                  Risk: {report.report.explainability.riskScore ?? 0}/100 ({report.report.explainability.riskTier})
+                </strong>
+              </div>
+              <div className="muted small" style={{ marginTop: 4 }}>
+                {report.report.trustTier || 'web trust tier: no device attestation available'} · Officer makes final call
+              </div>
+              {report.report.explainability.hardFails?.length > 0 && (
+                <div className="small" style={{ marginTop: 4, color: '#b42318' }}>
+                  <strong>Hard-fail triggers:</strong>{' '}
+                  {report.report.explainability.hardFails.map((h) => h.reasonCode).join(', ')}
+                </div>
+              )}
+              {report.report.officerDecision?.agreedWithCopilot !== null &&
+                report.report.officerDecision?.agreedWithCopilot !== undefined && (
+                  <div className="small" style={{ marginTop: 4 }}>
+                    Officer status:{' '}
+                    <strong>
+                      {report.report.officerDecision.agreedWithCopilot ? 'Agreed with co-pilot' : 'Overrode co-pilot'}
+                    </strong>
+                  </div>
+                )}
+            </div>
+          )}
+
           <p className="muted small">
             Events: {report.report.summary?.totalEvents ?? 0} · Flagged:{' '}
             {report.report.summary?.flaggedEvents ?? 0} · Alerts:{' '}
             {report.report.summary?.alertsCount ?? 0} · Max severity:{' '}
             <code>{report.report.summary?.maxSeverity || 'none'}</code>
           </p>
+
+          {report.report.explainability?.topFactors?.length > 0 && (
+            <div className="defense-doc-summary small">
+              <strong>Top Risk Factors (SHAP):</strong>
+              <ul className="defense-check-list">
+                {report.report.explainability.topFactors.map((f, i) => (
+                  <li key={`${f.feature}-${i}`}>
+                    <code>{f.feature}</code> ({f.layer}): {f.shapValue >= 0 ? '+' : ''}
+                    {f.shapValue} · score={f.featureValue} [<code>{f.reasonCode}</code>]
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {report.report.aiSummary?.text && (
+            <div className="defense-doc-summary small">
+              <strong>{report.report.aiSummary.label || 'AI-generated summary'}:</strong>
+              <p style={{ margin: '4px 0 0' }}>{report.report.aiSummary.text}</p>
+            </div>
+          )}
+
+          {showCheckTable && Array.isArray(report.report.checkTable) && (
+            <div className="defense-doc-summary small">
+              <strong>Check-by-Check Table:</strong>
+              <ul className="defense-check-list">
+                {report.report.checkTable.map((row, idx) => (
+                  <li key={`${row.detector}-${idx}`}>
+                    <span className={`badge ${row.passed ? 'badge-approved' : 'badge-rejected'}`}>
+                      {row.passed ? 'PASS' : 'FAIL'}
+                    </span>{' '}
+                    <code>{row.detector}</code> ({row.layer}, v{row.version}): score={row.score} [<code>{row.reasonCode}</code>]
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
           {Array.isArray(report.report.postCallAnalysis) && report.report.postCallAnalysis.length > 0 && (
             <div className="defense-doc-summary small">
               <strong>Post-call Deepfake Analysis:</strong>

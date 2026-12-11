@@ -410,6 +410,13 @@ function CallConsole({ auth, sessionId, onDone }) {
     setError('');
     try {
       await api(`/api/agent/sessions/${sessionId}/recommend`, { method: 'POST', token: auth.token, body: { decision, note } });
+      if (defenseEnabled) {
+        await api(`/api/defense/sessions/${sessionId}/decision-log`, {
+          method: 'POST',
+          token: auth.token,
+          body: { decision, role: 'agent', note },
+        }).catch(() => {});
+      }
       onDone();
     } catch (e) {
       setError(e.message);

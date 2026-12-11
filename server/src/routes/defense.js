@@ -26,6 +26,8 @@ import {
   verifyCustomerReplayPayload,
 } from '../defense/replayGuard.js';
 import { issueChallenge, submitChallengeResponse, VALID_CHALLENGE_TYPES } from '../defense/challenges.js';
+import { buildDefenseReportPdf } from '../defense/pdfReport.js';
+import { logEvent } from '../events.js';
 
 export const defenseRouter = Router();
 const uploadDoc = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } });
@@ -329,9 +331,66 @@ defenseRouter.post('/sessions/:id/report', requireStaff, async (req, res) => {
 
 defenseRouter.get('/sessions/:id/report', requireStaff, async (req, res) => {
   if (!config.defenseEnabled) return res.status(404).json({ error: 'Defense layer is disabled' });
-  const existing = await getDefenseStore().getReport(req.params.id);
+  const existing = await getDefenseStore().getReport(req.params.id, baseUrl(req));
   if (existing) return res.json(existing);
   const generated = await getDefenseStore().buildAndSaveReportSkeleton(req.params.id, baseUrl(req));
   if (!generated) return res.status(404).json({ error: 'Session not found' });
   res.json(generated);
+});
+
+// Phase 6: Download or obtain signed URL for the PDF audit report.
+defenseRouter.get('/sessions/:id/report.pdf', requireStaff, async (req, res) => {
+  if (!config.defenseEnabled) return res.status(404).json({ error: 'Defense layer is disabled' });
+  const store = getDefenseStore();
+  let rep = await store.getReport(req.params.id, baseUrl(req));
+  if (!rep) {
+    rep = await store.buildAndSaveReportSkeleton(req.params.id, baseUrl(req));
+  }
+  if (!rep) return res.status(404).json({ error: 'Session not found' });
+
+  if (req.query.download === '1' || req.query.download === 'true') {
+    const pdfBuf = buildDefenseReportPdf(rep.report, rep.sha256Hash);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="snapkyc-defense-${req.params.id.slice(0, 8)}.pdf"`);
+    return res.send(pdfBuf);
+  }
+  return res.json({ ok: true, pdfUrl: rep.pdfUrl, sha256Hash: rep.sha256Hash });
+});
+
+// Phase 6: Log whether officer's recommendation/decision agreed with co-pilot recommendation.
+defenseRouter.post('/sessions/:id/decision-log', requireStaff, async (req, res) => {
+  if (!config.defenseEnabled) return res.status(404).json({ error: 'Defense layer is disabled' });
+  const session = await getSession(req.params.id);
+  if (!session) return res.status(404).json({ error: 'Session not found' });
+
+  const { decision, role = 'officer', note = '' } = req.body || {};
+  if (!['approve', 'reject'].includes(decision)) {
+    return res.status(400).json({ error: 'decision must be approve or reject' });
+  }
+
+  const store = getDefenseStore();
+  let rep = await store.getReport(session.id, baseUrl(req));
+  if (!rep) rep = await store.buildAndSaveReportSkeleton(session.id, baseUrl(req));
+  const systemRecommendation = rep?.report?.explainability?.recommendation || 'review';
+  const agreed =
+    systemRecommendation === 'approve'
+      ? decision === 'approve'
+      : systemRecommendation === 'reject'
+      ? decision === 'reject'
+      : true;
+
+  await logEvent(session.id, role, req.user.id, 'copilot_decision_logged', {
+    officerDecision: decision,
+    systemRecommendation,
+    agreedWithCopilot: agreed,
+    note: String(note || '').slice(0, 500),
+  });
+
+  const updated = await store.buildAndSaveReportSkeleton(session.id, baseUrl(req));
+  res.json({
+    ok: true,
+    agreedWithCopilot: agreed,
+    systemRecommendation,
+    report: updated,
+  });
 });

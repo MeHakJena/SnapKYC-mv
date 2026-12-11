@@ -624,6 +624,16 @@ figcaption { font-size: 0.78rem; color: var(--muted); margin-top: 4px; }
   z-index: 9999;
   transition: background-color 120ms ease;
 }
+.defense-rec-banner {
+  margin: 10px 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line, #e2e8f0);
+  background: #f8fafc;
+}
+.defense-rec-banner.rec-approve { border-left: 4px solid #12b76a; background: #ecfdf3; }
+.defense-rec-banner.rec-review { border-left: 4px solid #f79009; background: #fffaeb; }
+.defense-rec-banner.rec-reject { border-left: 4px solid #d92d20; background: #fef3f2; }
 .risk-meter {
   font-size: 0.78rem;
   font-weight: 700;

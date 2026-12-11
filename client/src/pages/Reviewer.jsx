@@ -130,6 +130,14 @@ function ReviewDetail({ auth, sessionId, onBack }) {
     setError('');
     try {
       await api(`/api/reviewer/sessions/${sessionId}/decision`, { method: 'POST', token: auth.token, body: { decision, reason } });
+      if (defenseEnabled) {
+        const logRes = await api(`/api/defense/sessions/${sessionId}/decision-log`, {
+          method: 'POST',
+          token: auth.token,
+          body: { decision, role: 'reviewer', note: reason },
+        }).catch(() => null);
+        if (logRes?.report) setDefenseReport(logRes.report);
+      }
       await load();
     } catch (e) {
       setError(e.message); // e.g. the maker-checker rule from the server
