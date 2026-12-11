@@ -11,7 +11,7 @@ export const defenseConfig = {
   frameMaxWidth: Number(process.env.DEFENSE_FRAME_MAX_WIDTH || 320),
   frameMaxHeight: Number(process.env.DEFENSE_FRAME_MAX_HEIGHT || 240),
   workerQueueMaxSize: Number(process.env.DEFENSE_QUEUE_MAX_SIZE || 2),
-  maxPostCallFrames: Number(process.env.DEFENSE_MAX_POSTCALL_FRAMES || 24),
+  maxPostCallFrames: Number(process.env.DEFENSE_MAX_POSTCALL_FRAMES || 12),
 
   // Debounce & de-duplication rules.
   debounce: {

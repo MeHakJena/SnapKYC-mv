@@ -1,7 +1,6 @@
 // LiveKit media bridge: mints short-lived role-bound room tokens (<= 10 min) and joins
 // as a hidden server-side subscriber to tap the customer's video track at 3-4 fps.
 import { AccessToken, TrackSource } from 'livekit-server-sdk';
-import { Room, RoomEvent, TrackKind, VideoBufferType, VideoStream } from '@livekit/rtc-node';
 import { config } from '../config.js';
 import { defenseConfig } from '../../config/defense.config.js';
 import { fitWidth, resizeRgb, rgbaToResizedRgb } from './image.js';
@@ -60,7 +59,7 @@ export async function createLiveKitToken({
  * Convert an incoming LiveKit VideoFrame to downscaled RGB24 (max 320px wide).
  * @param {import('@livekit/rtc-node').VideoFrame} frame
  */
-function frameToDownscaledRgb(frame) {
+function frameToDownscaledRgb(frame, VideoBufferType) {
   const { width, height } = fitWidth(frame.width, frame.height, defenseConfig.frameMaxWidth);
   try {
     const rgbFrame = frame.type === VideoBufferType.RGB24 ? frame : frame.convert(VideoBufferType.RGB24);
@@ -83,6 +82,8 @@ export async function startLiveKitWorker({ sessionId, pipeline }) {
     return { stop: async () => {} };
   }
 
+  const { Room, RoomEvent, TrackKind, VideoBufferType, VideoStream } = await import('@livekit/rtc-node');
+
   const token = await createLiveKitToken({
     sessionId,
     identity: `defense-worker:${sessionId}`,
@@ -95,6 +96,7 @@ export async function startLiveKitWorker({ sessionId, pipeline }) {
   const room = new Room();
   let stopped = false;
   const activeStreams = new Set();
+  const minIntervalMs = Math.max(100, Math.floor(1000 / (defenseConfig.sampleFps || 3.5)));
 
   room.on(RoomEvent.TrackSubscribed, (track, _pub, participant) => {
     if (stopped) return;
@@ -105,10 +107,14 @@ export async function startLiveKitWorker({ sessionId, pipeline }) {
     activeStreams.add(videoStream);
 
     (async () => {
+      let lastDecodedAt = 0;
       try {
         for await (const event of videoStream) {
           if (stopped) break;
-          const downscaled = frameToDownscaledRgb(event.frame);
+          const now = Date.now();
+          if (now - lastDecodedAt < minIntervalMs) continue;
+          lastDecodedAt = now;
+          const downscaled = frameToDownscaledRgb(event.frame, VideoBufferType);
           pipeline.pushFrame(downscaled);
         }
       } catch (err) {

@@ -14,6 +14,16 @@ async function resolveFfmpegPath() {
   return 'ffmpeg';
 }
 
+export async function hasFfmpegBinary() {
+  const bin = await resolveFfmpegPath();
+  if (bin !== 'ffmpeg') return true;
+  return new Promise((resolve) => {
+    const child = spawn('ffmpeg', ['-version'], { stdio: 'ignore' });
+    child.on('error', () => resolve(false));
+    child.on('close', (code) => resolve(code === 0));
+  });
+}
+
 /**
  * Decode up to maxFrames downscaled RGB24 frames from a video file using ffmpeg.
  */

@@ -1,4 +1,5 @@
 // Agent (maker) screens: queue, pick up a call, snapshot, recording, recommendation.
+import crypto from 'node:crypto';
 import { Router } from 'express';
 import multer from 'multer';
 import { query, getSession } from '../db.js';
@@ -81,12 +82,14 @@ agentRouter.post('/sessions/:id/recording', loadOwnCall, upload.single('file'), 
   const type = (req.file.mimetype || 'video/webm').split(';')[0];
   const ext = type.includes('mp4') ? 'mp4' : 'webm';
   const key = `${req.kyc.id}/recording-${Date.now()}.${ext}`;
+  const recordingSha256 = crypto.createHash('sha256').update(req.file.buffer).digest('hex');
   await saveFile(key, req.file.buffer, type);
   await query('UPDATE sessions SET recording_key=$2, recording_type=$3, updated_at=$4 WHERE id=$1', [req.kyc.id, key, type, new Date()]);
   await logEvent(req.kyc.id, 'agent', req.user.id, 'recording_saved', {
     key,
     bytes: req.file.size,
     durationSec: Number(req.body?.durationSec) || null,
+    sha256: recordingSha256,
   });
   await finalizeSessionDefense(req.kyc.id, baseUrl(req)).catch((err) => {
     console.warn('[defense] finalize on recording upload failed:', err.message);

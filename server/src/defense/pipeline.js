@@ -4,7 +4,7 @@
 import { defenseConfig } from '../../config/defense.config.js';
 import { DebounceEngine } from './debounce.js';
 import { FrameSampler } from './sampler.js';
-import { decodeJpegToRgb, encodeRgbToJpeg } from './image.js';
+import { decodeJpegToRgb, encodeRgbToJpeg, fitWidth, resizeRgb } from './image.js';
 import { createDefenseStore } from './store.js';
 import { clearActiveChallenge, processFrameForChallenge } from './challenges.js';
 import { extractEmbeddingFromRgb } from './detectors/faceMatch.js';
@@ -109,17 +109,18 @@ export function createSessionPipeline({
       }
       frameCounter += 1;
       if (sample.rgb && (collectedFrames.length < maxPostCallFrames || frameCounter % 2 === 0)) {
+        // Keep compact 160px RGB keyframes (~57 KB each) so 12 frames use < 0.7 MB total RAM
+        const kfDim = fitWidth(sample.width, sample.height, 160);
         const keyframe = {
-          rgb: Buffer.from(sample.rgb),
-          width: sample.width,
-          height: sample.height,
+          rgb: resizeRgb(sample.rgb, sample.width, sample.height, kfDim.width, kfDim.height),
+          width: kfDim.width,
+          height: kfDim.height,
           box: sample.faces?.[0] || null,
           timestampMs: sample.timestampMs,
         };
         if (collectedFrames.length < maxPostCallFrames) {
           collectedFrames.push(keyframe);
         } else {
-          // Keep evenly distributed bounded keyframes across long calls
           const slot = frameCounter % maxPostCallFrames;
           collectedFrames[slot] = keyframe;
         }
@@ -370,11 +371,15 @@ export function createSessionPipeline({
         }
       }
 
+      collectedFrames.length = 0;
+      latestGoodFrame = null;
       return store.buildAndSaveReportSkeleton(sessionId, baseUrl);
     },
 
     close() {
       sampler.close();
+      collectedFrames.length = 0;
+      latestGoodFrame = null;
       clearActiveChallenge(sessionId);
       registry.detectors.get('webrtc_stats')?.clearSession?.(sessionId);
     },

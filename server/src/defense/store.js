@@ -400,15 +400,25 @@ export function createDefenseStore(deps = {}) {
     // Phase 6: Risk Fusion + SHAP-style explainability + check-by-check table
     const explainability = evaluateSessionRisk({ events, alerts, challenges });
 
-    // Recording SHA-256 integrity hash (if recording saved and retrievable)
+    // Recording SHA-256 integrity hash (prefer precomputed hash from upload event to avoid re-downloading video)
     let recordingSha256 = null;
     if (session.recording_key) {
-      try {
-        const recBuf = await readFileBuffer(session.recording_key);
-        if (recBuf?.length) {
-          recordingSha256 = crypto.createHash('sha256').update(recBuf).digest('hex');
-        }
-      } catch {}
+      const { rows: recEvs } = await query(
+        `SELECT detail FROM events WHERE session_id = $1 AND action = 'recording_saved' ORDER BY created_at DESC LIMIT 1`,
+        [sessionId]
+      ).catch(() => ({ rows: [] }));
+      const recDetail =
+        recEvs[0]?.detail && (typeof recEvs[0].detail === 'string' ? JSON.parse(recEvs[0].detail) : recEvs[0].detail);
+      if (recDetail?.sha256) {
+        recordingSha256 = recDetail.sha256;
+      } else if (!process.env.SUPABASE_URL) {
+        try {
+          const recBuf = await readFileBuffer(session.recording_key);
+          if (recBuf?.length) {
+            recordingSha256 = crypto.createHash('sha256').update(recBuf).digest('hex');
+          }
+        } catch {}
+      }
     }
 
     const identityChecks = events

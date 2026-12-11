@@ -9,7 +9,7 @@
   },
   "scripts": {
     "dev": "node --watch src/index.js",
-    "start": "node src/index.js",
+    "start": "node --max-old-space-size=280 src/index.js",
     "test": "NODE_ENV=test node --test test/*.test.js && NODE_ENV=test vitest run",
     "test:defense": "NODE_ENV=test vitest run"
   },

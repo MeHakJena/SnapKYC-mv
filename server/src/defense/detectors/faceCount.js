@@ -23,6 +23,8 @@ export async function initFaceCountModel() {
     const cfg = defenseConfig.detectors.faceCount;
     sharedSession = await ort.InferenceSession.create(cfg.modelPath, {
       intraOpNumThreads: cfg.intraOpNumThreads,
+      enableCpuMemArena: false,
+      enableMemPattern: false,
       logSeverityLevel: 3,
     });
     const loadMs = Date.now() - start;

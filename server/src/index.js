@@ -8,10 +8,11 @@ import { storageMode } from './storage.js';
 import { initDefense } from './defense/manager.js';
 
 await initDb();
-await initDefense();
 const server = http.createServer(createApp());
 attachSignaling(server);
 
 server.listen(config.port, () => {
   console.log(`SnapKYC Video server on http://localhost:${config.port} (storage: ${storageMode})`);
+  // Warm up lightweight face_count ONNX session asynchronously so /api/health responds immediately.
+  initDefense().catch((err) => console.warn('[defense] Warmup failed:', err.message));
 });

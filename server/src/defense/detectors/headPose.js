@@ -21,6 +21,8 @@ export async function initHeadPoseModel() {
     const cfg = defenseConfig.detectors.headPose;
     sharedSession = await ort.InferenceSession.create(cfg.modelPath, {
       intraOpNumThreads: cfg.intraOpNumThreads,
+      enableCpuMemArena: false,
+      enableMemPattern: false,
       logSeverityLevel: 3,
     });
     return { session: sharedSession, loadMs: Date.now() - start };

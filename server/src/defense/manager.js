@@ -107,16 +107,12 @@ export async function initDefense() {
   if (!config.defenseEnabled || initialized) return { enabled: config.defenseEnabled, coldStartMs };
   const t0 = Date.now();
   try {
-    const [faceRes, poseRes, matchRes] = await Promise.all([
-      initFaceCountModel(),
-      initHeadPoseModel(),
-      initFaceMatchModel(),
-    ]);
+    // Load only the primary live face_count model at boot; headPose & faceMatch lazy-load on demand
+    // to keep RSS comfortably inside Render's 512 MB limit.
+    const faceRes = await initFaceCountModel();
     coldStartMs = Date.now() - t0;
     initialized = true;
-    console.log(
-      `[defense] Ready (face_count=${faceRes.loadMs}ms, head_pose=${poseRes.loadMs}ms, face_match=${matchRes.loadMs}ms, total=${coldStartMs}ms)`
-    );
+    console.log(`[defense] Ready (face_count=${faceRes.loadMs}ms, lazy=head_pose+face_match)`);
   } catch (err) {
     console.error('[defense] Failed to initialize ONNX models:', err.message);
   }
@@ -194,7 +190,8 @@ export async function finalizeSessionDefense(sessionId, baseUrl = '') {
 export function schedulePostCallRecordingAnalysis({ sessionId, recordingKey, baseUrl = '' }) {
   if (!config.defenseEnabled || !recordingKey) return;
   const run = async () => {
-    const { decodeVideoFramesWithFfmpeg } = await import('./simulate.js');
+    const { hasFfmpegBinary, decodeVideoFramesWithFfmpeg } = await import('./simulate.js');
+    if (!(await hasFfmpegBinary())) return; // Skip downloading video in production when ffmpeg is absent
     const buf = await readFileBuffer(recordingKey).catch(() => null);
     if (!buf) return;
 

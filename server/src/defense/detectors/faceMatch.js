@@ -20,6 +20,8 @@ export async function initFaceMatchModel() {
     const cfg = defenseConfig.detectors.faceMatch;
     sharedSession = await ort.InferenceSession.create(cfg.modelPath, {
       intraOpNumThreads: cfg.intraOpNumThreads,
+      enableCpuMemArena: false,
+      enableMemPattern: false,
       logSeverityLevel: 3,
     });
     return { session: sharedSession, loadMs: Date.now() - start };
