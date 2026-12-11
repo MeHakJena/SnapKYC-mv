@@ -33,6 +33,7 @@ export function DefenseAlertPanel({
   const [reason, setReason] = useState('');
   const [busyId, setBusyId] = useState(null);
   const [busyChallenge, setBusyChallenge] = useState(false);
+  const [challengeType, setChallengeType] = useState('head_pose');
   const [busyCapture, setBusyCapture] = useState(false);
   const [error, setError] = useState('');
   const [showJson, setShowJson] = useState(false);
@@ -45,14 +46,14 @@ export function DefenseAlertPanel({
     }
   }
 
-  async function triggerHeadPose() {
+  async function triggerChallenge() {
     setBusyChallenge(true);
     setError('');
     try {
       const ch = await api(`/api/defense/sessions/${sessionId}/challenges`, {
         method: 'POST',
         token: staffToken,
-        body: { type: 'head_pose' },
+        body: { type: challengeType },
       });
       onChallengeIssued?.(ch);
     } catch (err) {
@@ -107,14 +108,29 @@ export function DefenseAlertPanel({
         <div className="defense-challenge-bar">
           <div className="defense-challenge-actions">
             {canTriggerChallenge && (
-              <button
-                type="button"
-                className="btn small primary"
-                disabled={busyChallenge}
-                onClick={triggerHeadPose}
-              >
-                {busyChallenge ? 'Sending…' : 'Trigger Head-Pose Challenge'}
-              </button>
+              <div className="defense-challenge-picker">
+                <select
+                  aria-label="Liveness challenge type"
+                  className="defense-challenge-select"
+                  value={challengeType}
+                  disabled={busyChallenge}
+                  onChange={(e) => setChallengeType(e.target.value)}
+                >
+                  <option value="head_pose">Head-Pose Turn</option>
+                  <option value="closer_farther">Move Closer / Farther</option>
+                  <option value="screen_flash">Screen-Flash Sync</option>
+                  <option value="hand_occlusion">Hand Occlusion</option>
+                  <option value="read_digits">Read Random Digits (STUB)</option>
+                </select>
+                <button
+                  type="button"
+                  className="btn small primary"
+                  disabled={busyChallenge}
+                  onClick={triggerChallenge}
+                >
+                  {busyChallenge ? 'Sending…' : 'Send Challenge'}
+                </button>
+              </div>
             )}
             {onCaptureId && (
               <button
@@ -132,17 +148,34 @@ export function DefenseAlertPanel({
             <div className="muted small" style={{ marginTop: 6 }}>
               {challengeStatus.passed === true && (
                 <span className="badge badge-approved">
-                  Head-pose passed ({(challengeStatus.latencyMs / 1000).toFixed(1)}s)
+                  {challengeStatus.type || 'Challenge'} passed
+                  {typeof challengeStatus.latencyMs === 'number'
+                    ? ` (${(challengeStatus.latencyMs / 1000).toFixed(1)}s)`
+                    : ''}
+                  {typeof challengeStatus.correlation === 'number'
+                    ? ` · corr ${challengeStatus.correlation} · lag ${challengeStatus.lagMs ?? 0}ms`
+                    : ''}
                 </span>
               )}
               {challengeStatus.passed === false && (
                 <span className="badge badge-rejected">
-                  Head-pose failed ({challengeStatus.reason})
+                  {challengeStatus.type || 'Challenge'} failed ({challengeStatus.reason})
+                  {typeof challengeStatus.correlation === 'number'
+                    ? ` · corr ${challengeStatus.correlation}`
+                    : ''}
                 </span>
               )}
-              {challengeStatus.passed == null && challengeStatus.payload?.directions && (
+              {challengeStatus.passed == null && (
                 <span>
-                  Prompt sent: <strong>{challengeStatus.payload.directions.join(' → ')}</strong>
+                  Prompt sent:{' '}
+                  <strong>
+                    {challengeStatus.payload?.directions?.join(' → ') ||
+                      challengeStatus.payload?.sequence?.join(' → ') ||
+                      challengeStatus.payload?.colors?.join(' → ') ||
+                      challengeStatus.payload?.digits ||
+                      challengeStatus.payload?.prompt ||
+                      challengeStatus.type}
+                  </strong>
                 </span>
               )}
             </div>

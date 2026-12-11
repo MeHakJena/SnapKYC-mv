@@ -274,6 +274,7 @@ function CallStep({ saved, onFinished, onLeft, refresh }) {
   const [state, setState] = useState('starting');
   const [route, setRoute] = useState(null);
   const [challengePrompt, setChallengePrompt] = useState(null);
+  const [flashColor, setFlashColor] = useState(null);
   const [error, setError] = useState('');
   const [isMuted, setIsMuted] = useState(false);
   const [isVideoOff, setIsVideoOff] = useState(false);
@@ -299,13 +300,45 @@ function CallStep({ saved, onFinished, onLeft, refresh }) {
           onCallEnded: () => onFinished(),
           onChallenge: (ch) => {
             // Customer UI shows ONLY a neutral prompt, never alerts or scores.
-            if (ch?.payload?.directions?.length) {
-              setChallengePrompt(`Please turn your head in order: ${ch.payload.directions.join(' → ')}`);
+            const p = ch?.payload || {};
+            if (ch?.type === 'head_pose' && p.directions?.length) {
+              setChallengePrompt(`Please turn your head in order: ${p.directions.join(' → ')}`);
+            } else if (ch?.type === 'closer_farther' && p.sequence?.length) {
+              setChallengePrompt(`Please move your face in order: ${p.sequence.join(', then ')}`);
+            } else if (ch?.type === 'read_digits' && p.digits) {
+              setChallengePrompt(`Please read these digits aloud clearly: ${p.digits.split('').join(' ')}`);
+            } else if (ch?.type === 'hand_occlusion') {
+              setChallengePrompt(p.prompt || 'Briefly cover half your face with your hand, then remove it.');
+            } else if (ch?.type === 'screen_flash' && p.colors?.length) {
+              setChallengePrompt('Look directly at the screen during the brief colour lighting check.');
+              const stepMs = Number(p.stepMs) || 500;
+              const nonce = saved.joinNonce || saved.nonce;
+              if (nonce && ch.challengeId) {
+                seqRef.current += 1;
+                api(`/api/defense/sessions/${saved.sessionId}/challenges/${ch.challengeId}/respond`, {
+                  method: 'POST',
+                  secret: saved.secret,
+                  body: {
+                    sessionId: saved.sessionId,
+                    nonce,
+                    seq: seqRef.current,
+                    clientTs: Date.now(),
+                    response: { phase: 'started' },
+                  },
+                }).catch(() => {});
+              }
+              p.colors.forEach((col, i) => {
+                setTimeout(() => setFlashColor(col), i * stepMs);
+              });
+              setTimeout(() => setFlashColor(null), p.colors.length * stepMs + 150);
             } else {
               setChallengePrompt('Please follow the officer instructions.');
             }
           },
-          onChallengeDone: () => setChallengePrompt(null),
+          onChallengeDone: () => {
+            setChallengePrompt(null);
+            setFlashColor(null);
+          },
         });
         if (cancelled) {
           call?.close();
@@ -446,6 +479,19 @@ function CallStep({ saved, onFinished, onLeft, refresh }) {
         <span className="badge badge-in_call">V-CIP Session</span>
       </div>
       <ErrorBox error={error} />
+      {flashColor && (
+        <div
+          className="screen-flash-overlay"
+          style={{
+            backgroundColor:
+              flashColor === 'red'
+                ? 'rgba(239, 68, 68, 0.72)'
+                : flashColor === 'green'
+                ? 'rgba(34, 197, 94, 0.72)'
+                : 'rgba(59, 130, 246, 0.72)',
+          }}
+        />
+      )}
       {challengePrompt && <div className="alert alert-ok">{challengePrompt}</div>}
       <div className={`status-line ${state === 'connected' ? 'ok' : ''}`}>
         {state === 'connected' && <span className="rec-dot" />} {message}

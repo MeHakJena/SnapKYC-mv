@@ -15,6 +15,8 @@ import { createAadhaarEkycStubDetector } from './detectors/aadhaarEkycStub.js';
 import { createFaceMatchDetector, initFaceMatchModel } from './detectors/faceMatch.js';
 import { createIdentityDataMatchDetector } from './detectors/nameMatch.js';
 import { createIdentityDedupeDetector } from './detectors/identityDedupe.js';
+import { createPassivePadStubDetector } from './detectors/passivePadStub.js';
+import { createScreenReplayDetector } from './detectors/screenReplay.js';
 import { createDefenseStore } from './store.js';
 import { createSessionPipeline } from './pipeline.js';
 import { isLiveKitConfigured, startLiveKitWorker } from './livekitWorker.js';
@@ -30,6 +32,8 @@ registry.register(createAadhaarEkycStubDetector());
 registry.register(createFaceMatchDetector());
 registry.register(createIdentityDataMatchDetector());
 registry.register(createIdentityDedupeDetector());
+registry.register(createPassivePadStubDetector());
+registry.register(createScreenReplayDetector());
 
 const store = createDefenseStore();
 const activeSessions = new Map(); // sessionId -> { pipeline, worker }

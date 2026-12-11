@@ -604,6 +604,26 @@ figcaption { font-size: 0.78rem; color: var(--muted); margin-top: 4px; }
 .defense-doc-summary {
   margin-top: 6px;
 }
+.defense-challenge-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.defense-challenge-select {
+  font-size: 0.82rem;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line, #cbd5e1);
+  background: #ffffff;
+}
+.screen-flash-overlay {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 9999;
+  transition: background-color 120ms ease;
+}
 .risk-meter {
   font-size: 0.78rem;
   font-weight: 700;

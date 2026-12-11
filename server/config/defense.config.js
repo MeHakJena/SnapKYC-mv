@@ -124,5 +124,49 @@ export const defenseConfig = {
       duplicateScore: 0.85,
       watchlistScore: 0.98,
     },
+
+    passivePad: {
+      modelPath: process.env.DEFENSE_PAD_MODEL_PATH || '',
+      threshold: Number(process.env.DEFENSE_PAD_THRESHOLD || 0.5),
+      stubClearScore: 0.05,
+    },
+
+    screenReplay: {
+      moirePeakRatioMin: 0.42, // periodic scanline/grid ratio above natural photo texture
+      bezelLineDensityMin: 0.48, // straight edge ratio across outer border bands
+      moireScore: 0.78,
+      bezelScore: 0.72,
+    },
+
+    closerFarther: {
+      expandRatioMin: 1.32,
+      shrinkRatioMax: 0.80,
+      minDynamicRange: 1.15,
+      maxAspectDriftRatio: 0.4,
+      failScore: 0.9,
+    },
+
+    screenFlash: {
+      steps: 4,
+      stepMs: 500,
+      maxLagMs: 800,
+      minCorrelation: 0.55,
+      minColorSwing: 6,
+      failScore: 0.9,
+    },
+
+    readDigits: {
+      digitCount: 4,
+      asrProvider: process.env.DEFENSE_ASR_PROVIDER || 'stub',
+      asrApiUrl: process.env.ASR_API_URL || '',
+      failScore: 0.9,
+    },
+
+    handOcclusion: {
+      minConfidenceDropRatio: 0.25,
+      minLumaDelta: 12,
+      maxMissingRun: 12,
+      failScore: 0.88,
+    },
   },
 };

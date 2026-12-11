@@ -25,7 +25,7 @@ import {
   redeemJoinNonce,
   verifyCustomerReplayPayload,
 } from '../defense/replayGuard.js';
-import { issueChallenge, submitChallengeResponse } from '../defense/challenges.js';
+import { issueChallenge, submitChallengeResponse, VALID_CHALLENGE_TYPES } from '../defense/challenges.js';
 
 export const defenseRouter = Router();
 const uploadDoc = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } });
@@ -222,6 +222,9 @@ defenseRouter.post('/sessions/:id/challenges', requireStaff, async (req, res) =>
   const session = await getSession(req.params.id);
   if (!session) return res.status(404).json({ error: 'Session not found' });
   const type = String(req.body?.type || 'head_pose');
+  if (!VALID_CHALLENGE_TYPES.includes(type)) {
+    return res.status(400).json({ error: `Invalid challenge type. Expected one of: ${VALID_CHALLENGE_TYPES.join(', ')}` });
+  }
   const challenge = await issueChallenge(session.id, { type, baseUrl: baseUrl(req) });
   res.status(201).json(challenge);
 });

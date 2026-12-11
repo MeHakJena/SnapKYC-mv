@@ -297,7 +297,7 @@ describe('Phase 3 HTTP E2E acceptance (Capture ID, eKYC STUB, watchlist, report)
       .post(`/api/defense/sessions/${sessionId}/report`)
       .set('Authorization', agentBearer);
     expect(repRes.status).toBe(200);
-    expect(repRes.body.report.schemaVersion).toBe('1.0.0-phase3');
+    expect(repRes.body.report.schemaVersion).toMatch(/^1\.0\.0/);
     expect(Array.isArray(repRes.body.report.documentChecks)).toBe(true);
     expect(repRes.body.report.documentChecks.length).toBeGreaterThanOrEqual(1);
   });

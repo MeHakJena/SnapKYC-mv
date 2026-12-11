@@ -313,15 +313,34 @@ export function createDefenseStore(deps = {}) {
     return { actionId, alertId, status: nextStatus, action, reason: cleanReason || null, officerId, createdAt: now };
   }
 
+  async function listChallenges(sessionId) {
+    const { rows } = await query(
+      `SELECT id, type, payload, issued_at, expires_at, response, result, latency_ms, used
+       FROM challenges WHERE session_id = $1 ORDER BY issued_at ASC`,
+      [sessionId]
+    );
+    return rows.map((r) => ({
+      id: r.id,
+      type: r.type,
+      payload: typeof r.payload === 'string' ? JSON.parse(r.payload) : r.payload,
+      result: typeof r.result === 'string' ? JSON.parse(r.result) : r.result,
+      latencyMs: r.latency_ms,
+      used: r.used,
+      issuedAt: r.issued_at,
+      expiresAt: r.expires_at,
+    }));
+  }
+
   async function buildAndSaveReportSkeleton(sessionId, baseUrl = '') {
     const session = await getSession(sessionId);
     if (!session) return null;
 
-    const [events, alerts, officerActions, documentChecks] = await Promise.all([
+    const [events, alerts, officerActions, documentChecks, challenges] = await Promise.all([
       listDefenseEvents(sessionId),
       listAlerts(sessionId, baseUrl),
       listOfficerActions(sessionId),
       listDocumentChecks(sessionId, baseUrl),
+      listChallenges(sessionId),
     ]);
 
     let maxSeverity = 'none';
@@ -332,7 +351,7 @@ export function createDefenseStore(deps = {}) {
     }
 
     const reportJson = {
-      schemaVersion: '1.0.0-phase3',
+      schemaVersion: '1.0.0-phase4',
       sessionId,
       generatedAt: new Date().toISOString(),
       sessionInfo: {
@@ -352,10 +371,12 @@ export function createDefenseStore(deps = {}) {
         alertsCount: alerts.length,
         openAlerts: alerts.filter((a) => a.status === 'open').length,
         documentChecksCount: documentChecks.length,
+        challengesCount: challenges.length,
         maxSeverity,
       },
       alerts,
       officerActions,
+      challenges,
       documentChecks,
       events,
     };
@@ -409,6 +430,7 @@ export function createDefenseStore(deps = {}) {
     saveIdDocumentFile,
     saveDocumentCheck,
     listDocumentChecks,
+    listChallenges,
     saveFaceEmbedding,
     listSessionEmbeddings,
     listPriorLiveEmbeddings,

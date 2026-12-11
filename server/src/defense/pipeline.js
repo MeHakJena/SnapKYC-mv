@@ -103,10 +103,10 @@ export function createSessionPipeline({
           box: sample.faces[0],
           timestampMs: sample.timestampMs,
         };
-        await processFrameForChallenge(sessionId, sample, baseUrl).catch((err) => {
-          console.warn(`[defense] head_pose check error (${sessionId}):`, err.message);
-        });
       }
+      await processFrameForChallenge(sessionId, sample, baseUrl).catch((err) => {
+        console.warn(`[defense] challenge check error (${sessionId}):`, err.message);
+      });
     },
   });
 
