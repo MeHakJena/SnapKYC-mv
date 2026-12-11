@@ -308,7 +308,9 @@ async function startLiveKitCall({ sessionId, auth, localStream, socket, onRemote
   }
   if (remoteTracks.size > 0) syncRemoteStream();
   for (const track of localStream.getTracks()) {
-    await room.localParticipant.publishTrack(track);
+    await room.localParticipant.publishTrack(track, {
+      source: track.kind === 'video' ? Track.Source.Camera : Track.Source.Microphone,
+    });
   }
 
   return {
