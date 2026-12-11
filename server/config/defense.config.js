@@ -188,6 +188,23 @@ export const defenseConfig = {
       minRppgSnr: 0.08,
       rppgScore: 0.76,
     },
+
+    idCapture: {
+      // Normalized box centered at ~60% width with 1.59:1 card ratio on 16:9 / 4:3 frames
+      box: { x1: 0.20, y1: 0.165, x2: 0.80, y2: 0.835, widthRatio: 0.60, aspectRatio: 1.59 },
+      ttlMs: Number(process.env.DEFENSE_ID_CAPTURE_TTL_MS || 30000),
+      maxAttempts: Number(process.env.DEFENSE_ID_CAPTURE_MAX_ATTEMPTS || 3),
+      autoCaptureHoldMs: Number(process.env.DEFENSE_ID_AUTOCAPTURE_HOLD_MS || 1000),
+      minCardBorderEdgeRatio: 0.18, // card boundary edge fill inside box margins
+      minInteriorContrast: 10,      // prevents blank wall inside box passing as card
+      minLaplacianVariance: 32,     // sharpness threshold inside box
+      glarePixelThreshold: 245,     // near-saturated pixel threshold
+      maxGlareRatio: 0.14,          // max fraction of glare pixels allowed
+      minServerMatchSimilarity: 0.68, // anti-tamper similarity between upload crop & LiveKit crop
+      maxServerMatchMae: 0.28,        // max normalized pixel MAE between upload crop & LiveKit crop
+      mismatchScore: 0.96,            // critical alert score for ID_IMAGE_MISMATCH
+      noPhotoScore: 0.72,             // warning alert score for ID_PHOTO_NOT_FOUND
+    },
   },
 
   // Phase 6: Risk Fusion Engine, hard-fail overrides, and optional grounded LLM summary.
@@ -214,6 +231,7 @@ export const defenseConfig = {
       'HAND_OCCLUSION_FAILED',
       'OUTSIDE_INDIA_IP',
       'REPLAY_SUSPECTED',
+      'ID_IMAGE_MISMATCH',
     ],
     weights: {
       client_integrity: 2.8,

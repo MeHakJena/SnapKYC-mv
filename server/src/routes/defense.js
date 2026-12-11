@@ -25,7 +25,14 @@ import {
   redeemJoinNonce,
   verifyCustomerReplayPayload,
 } from '../defense/replayGuard.js';
-import { issueChallenge, submitChallengeResponse, VALID_CHALLENGE_TYPES } from '../defense/challenges.js';
+import { defenseConfig } from '../../config/defense.config.js';
+import {
+  issueChallenge,
+  markChallengeCompleted,
+  submitChallengeResponse,
+  VALID_CHALLENGE_TYPES,
+} from '../defense/challenges.js';
+import { emitToSessionRoom } from '../defense/manager.js';
 import { buildDefenseReportPdf } from '../defense/pdfReport.js';
 import { logEvent } from '../events.js';
 
@@ -71,6 +78,10 @@ defenseRouter.get('/config', (_req, res) => {
     enabled: config.defenseEnabled,
     transport: config.defenseEnabled && isLiveKitConfigured() ? 'livekit' : 'p2p',
     livekitUrl: config.defenseEnabled && isLiveKitConfigured() ? config.livekit.url : null,
+    idCapture: {
+      box: defenseConfig.detectors.idCapture.box,
+      maxAttempts: defenseConfig.detectors.idCapture.maxAttempts,
+    },
   });
 });
 
@@ -219,6 +230,88 @@ defenseRouter.post('/sessions/:id/challenges/:challengeId/respond', requireCusto
 
 // --- Officer-only routes below ---
 
+defenseRouter.post(
+  '/sessions/:id/id-capture/:challengeId/upload',
+  uploadDoc.single('file'),
+  requireCustomerReplayGuard,
+  async (req, res) => {
+    const imageBuffer = req.file?.buffer || null;
+    if (!imageBuffer) {
+      return res.status(400).json({ error: 'ID crop image file is required' });
+    }
+
+    const { rows } = await query(
+      `SELECT id, session_id, type, payload, expires_at, used FROM challenges WHERE id = $1 AND session_id = $2`,
+      [req.params.challengeId, req.params.id]
+    );
+    if (!rows.length || rows[0].type !== 'id_capture') {
+      return res.status(404).json({ error: 'Unknown ID capture request' });
+    }
+    const ch = rows[0];
+    if (ch.used) {
+      return res.status(409).json({ error: 'ID capture request already used' });
+    }
+    if (new Date(ch.expires_at).getTime() <= Date.now()) {
+      return res.status(410).json({ error: 'ID capture request expired' });
+    }
+
+    const payload = typeof ch.payload === 'string' ? JSON.parse(ch.payload) : ch.payload || {};
+    const entry = await ensureSessionDefense(req.params.id, {
+      agentId: req.defenseSession.agent_id,
+      baseUrl: baseUrl(req),
+    });
+
+    const out = await entry.pipeline.verifyGuidedIdUpload({
+      imageBuffer,
+      challengeId: ch.id,
+      requestId: req.body?.requestId || payload.requestId,
+      attempt: payload.attempt || 1,
+      maxAttempts: payload.maxAttempts || defenseConfig.detectors.idCapture.maxAttempts,
+      box: payload.box || defenseConfig.detectors.idCapture.box,
+      rawText: req.body?.rawText ?? null,
+      claimedPan: req.body?.claimedPan ?? null,
+      sessionRow: req.defenseSession,
+    });
+
+    // If photo wasn't found and attempts remain, issue neutral hint & keep session flow safe; otherwise finish challenge
+    if (!out.captured && out.canRetake) {
+      emitToSessionRoom(req.params.id, 'defense:id_hint', {
+        challengeId: ch.id,
+        requestId: payload.requestId,
+        hint: 'Could not find ID photo inside the box — hold card steady inside the box and try again.',
+      });
+    }
+
+    await markChallengeCompleted({
+      sessionId: req.params.id,
+      challengeId: ch.id,
+      type: 'id_capture',
+      evalResult: {
+        passed: Boolean(out.captured),
+        reason: out.reasonCode,
+        reasonCode: out.reasonCode,
+        attempt: out.attempt,
+        retakeCount: out.retakeCount,
+        idDocumentUrl: out.documentKey ? await viewUrl(out.documentKey, baseUrl(req)) : null,
+      },
+      response: { requestId: req.body?.requestId || payload.requestId, attempt: out.attempt },
+    });
+
+    // Customer never sees fraud alerts, scores, or reason codes
+    res.json({
+      ok: true,
+      captured: Boolean(out.captured),
+      needRetake: Boolean(!out.captured && out.canRetake),
+      attempt: out.attempt,
+      hint: out.captured
+        ? 'ID captured cleanly.'
+        : out.canRetake
+        ? 'Hold your ID steady inside the box so the officer can retake.'
+        : 'Wait for officer instructions.',
+    });
+  }
+);
+
 defenseRouter.post('/sessions/:id/challenges', requireStaff, async (req, res) => {
   if (!config.defenseEnabled) return res.status(404).json({ error: 'Defense layer is disabled' });
   const session = await getSession(req.params.id);
@@ -227,7 +320,20 @@ defenseRouter.post('/sessions/:id/challenges', requireStaff, async (req, res) =>
   if (!VALID_CHALLENGE_TYPES.includes(type)) {
     return res.status(400).json({ error: `Invalid challenge type. Expected one of: ${VALID_CHALLENGE_TYPES.join(', ')}` });
   }
-  const challenge = await issueChallenge(session.id, { type, baseUrl: baseUrl(req) });
+  const attempt = Math.max(1, Number(req.body?.attempt) || 1);
+  if (type === 'id_capture') {
+    if (attempt > defenseConfig.detectors.idCapture.maxAttempts) {
+      return res.status(400).json({
+        error: `Maximum ${defenseConfig.detectors.idCapture.maxAttempts} ID capture attempts reached`,
+      });
+    }
+    const entry = await ensureSessionDefense(session.id, {
+      agentId: session.agent_id,
+      baseUrl: baseUrl(req),
+    });
+    entry.pipeline.freezeLiveFaceForIdRequest();
+  }
+  const challenge = await issueChallenge(session.id, { type, attempt, baseUrl: baseUrl(req) });
   res.status(201).json(challenge);
 });
 

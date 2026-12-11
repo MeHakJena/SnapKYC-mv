@@ -24,6 +24,8 @@ export async function startCall({
   onChallenge,
   onChallengeDone,
   onChallengeResult,
+  onIdHint,
+  onIdAutoCapture,
 }) {
   const defenseCfg = await api('/api/defense/config').catch(() => ({ enabled: false, transport: 'p2p' }));
   const socket = io(API_BASE || undefined, {
@@ -43,6 +45,8 @@ export async function startCall({
   if (onChallenge) socket.on('defense:challenge', onChallenge);
   if (onChallengeDone) socket.on('defense:challenge_done', onChallengeDone);
   if (onChallengeResult) socket.on('defense:challenge_result', onChallengeResult);
+  if (onIdHint) socket.on('defense:id_hint', onIdHint);
+  if (onIdAutoCapture) socket.on('defense:id_auto_capture', onIdAutoCapture);
 
   if (defenseCfg?.enabled && defenseCfg?.transport === 'livekit') {
     return startLiveKitCall({

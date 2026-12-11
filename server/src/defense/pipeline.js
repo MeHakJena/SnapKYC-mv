@@ -8,6 +8,8 @@ import { decodeJpegToRgb, encodeRgbToJpeg, fitWidth, resizeRgb } from './image.j
 import { createDefenseStore } from './store.js';
 import { clearActiveChallenge, processFrameForChallenge } from './challenges.js';
 import { extractEmbeddingFromRgb } from './detectors/faceMatch.js';
+import { detectFacesOnRgb } from './detectors/faceCount.js';
+import { compareUploadedCropWithLiveKitFrame, cropNormalizedBox } from './detectors/idCaptureGate.js';
 
 /**
  * Create a per-call SessionDefensePipeline instance.
@@ -26,9 +28,19 @@ export function createSessionPipeline({
   const ctx = { sessionId, startedAtMs, agentId, session };
   const debounce = new DebounceEngine(config.debounce);
   let latestGoodFrame = null;
+  let latestRawFrame = null;
+  let preIdLiveFaceFrame = null;
+  let idCaptureReasonCodes = [];
+  let idCaptureRetakeCount = 0;
   const maxPostCallFrames = config.maxPostCallFrames || 24;
   const collectedFrames = [];
   let frameCounter = 0;
+
+  function recordIdReasonCode(code) {
+    if (code && !idCaptureReasonCodes.includes(code)) {
+      idCaptureReasonCodes.push(code);
+    }
+  }
 
   async function raiseSingleShotResult(detector, result, thumbBuffer = null) {
     await store.saveDefenseEvent(sessionId, detector.layer, detector.mode, result).catch(() => {});
@@ -98,9 +110,18 @@ export function createSessionPipeline({
         await handleContinuousResult(detector, result, sample);
       }
 
-      if (sample.faces?.length === 1) {
+      if (sample.rgb) {
+        latestRawFrame = {
+          rgb: Buffer.from(sample.rgb),
+          width: sample.width,
+          height: sample.height,
+          timestampMs: sample.timestampMs,
+        };
+      }
+
+      if (sample.faces?.length === 1 && !preIdLiveFaceFrame) {
         latestGoodFrame = {
-          rgb: sample.rgb,
+          rgb: Buffer.from(sample.rgb),
           width: sample.width,
           height: sample.height,
           box: sample.faces[0],
@@ -177,9 +198,303 @@ export function createSessionPipeline({
       return outputs.map((o) => o.result);
     },
 
+    /** Freeze the best single-face live frame BEFORE an ID request is sent so live face is never replaced by the card photo. */
+    freezeLiveFaceForIdRequest() {
+      if (!preIdLiveFaceFrame && latestGoodFrame) {
+        preIdLiveFaceFrame = {
+          rgb: Buffer.from(latestGoodFrame.rgb),
+          width: latestGoodFrame.width,
+          height: latestGoodFrame.height,
+          box: latestGoodFrame.box,
+          timestampMs: latestGoodFrame.timestampMs,
+        };
+      }
+      recordIdReasonCode('ID_CAPTURE_REQUESTED');
+      return preIdLiveFaceFrame;
+    },
+
+    getLatestRawFrame() {
+      return latestRawFrame;
+    },
+
+    getFrozenLiveFaceFrame() {
+      return preIdLiveFaceFrame;
+    },
+
+    /**
+     * Guided ID Capture verification:
+     * 1. Decode customer high-res un-mirrored box crop upload.
+     * 2. Compare against LiveKit server frame cropped to the same box -> raise ID_IMAGE_MISMATCH (critical) if tampered/mirrored.
+     * 3. Run OCR + format + data comparison ONLY if upload matches LiveKit frame.
+     * 4. Detect portrait face STRICTLY inside the uploaded ID crop (never full frame); raise ID_PHOTO_NOT_FOUND if absent.
+     * 5. Compare ID portrait face vs frozen pre-ID live face (`preIdLiveFaceFrame`).
+     */
+    async verifyGuidedIdUpload({
+      imageBuffer,
+      challengeId = null,
+      requestId = null,
+      attempt = 1,
+      maxAttempts = config.detectors?.idCapture?.maxAttempts || 3,
+      box = config.detectors?.idCapture?.box,
+      rawText = null,
+      claimedPan = null,
+      liveKitFrame = null,
+      liveEmbedding = null,
+      detectFacesFn = detectFacesOnRgb,
+      sessionRow = null,
+      timestampMs,
+    }) {
+      const offsetMs = typeof timestampMs === 'number' ? timestampMs : Date.now() - startedAtMs;
+      const s = sessionRow || ctx.session;
+      const results = [];
+      idCaptureRetakeCount = Math.max(idCaptureRetakeCount, Math.max(0, Number(attempt) - 1));
+      recordIdReasonCode('ID_CAPTURE_REQUESTED');
+
+      const upRgb = decodeJpegToRgb(imageBuffer);
+      const lk = liveKitFrame || latestRawFrame;
+
+      // Step 1: Anti-tamper verification against server-side LiveKit frame cropped to the same box
+      if (lk?.rgb) {
+        const cmp = compareUploadedCropWithLiveKitFrame(
+          upRgb.rgb,
+          upRgb.width,
+          upRgb.height,
+          lk.rgb,
+          lk.width,
+          lk.height,
+          box
+        );
+        if (!cmp.matched) {
+          recordIdReasonCode('ID_IMAGE_MISMATCH');
+          const mismatchResult = {
+            detector: 'id_capture_gate',
+            version: '1.0.0',
+            score: config.detectors.idCapture.mismatchScore,
+            passed: false,
+            severity: 'critical',
+            reasonCode: 'ID_IMAGE_MISMATCH',
+            message: `Uploaded ID image does not match live camera feed inside box (sim=${cmp.similarity}, mae=${cmp.mae})`,
+            suggestedAction: 'Possible virtual upload, mirrored crop, or tampered still — reject or inspect carefully',
+            evidence: {
+              challengeId,
+              requestId,
+              attempt,
+              similarity: cmp.similarity,
+              mae: cmp.mae,
+              minSimilarity: cmp.minSimilarity,
+              maxMae: cmp.maxMae,
+            },
+            timestampMs: offsetMs,
+          };
+          await raiseSingleShotResult(
+            { layer: 'injection', mode: 'live' },
+            mismatchResult,
+            imageBuffer
+          );
+          await store.saveDocumentCheck({
+            sessionId,
+            docType: 'unknown',
+            documentKey: null,
+            ocrFields: {},
+            checks: {
+              reasonCodes: [...idCaptureReasonCodes],
+              retakeCount: idCaptureRetakeCount,
+              mismatch: true,
+              similarity: cmp.similarity,
+              mae: cmp.mae,
+            },
+          });
+          results.push(mismatchResult);
+          return {
+            captured: false,
+            canRetake: attempt < maxAttempts,
+            attempt,
+            retakeCount: idCaptureRetakeCount,
+            reasonCode: 'ID_IMAGE_MISMATCH',
+            reasonCodes: [...idCaptureReasonCodes],
+            documentKey: null,
+            results,
+          };
+        }
+      }
+
+      // Step 2: Detect ID portrait STRICTLY inside the uploaded ID crop (never fall back to full frame)
+      const idFaces = await detectFacesFn(upRgb.rgb, upRgb.width, upRgb.height);
+      if (!Array.isArray(idFaces) || idFaces.length === 0) {
+        recordIdReasonCode('ID_PHOTO_NOT_FOUND');
+        idCaptureRetakeCount = Math.max(idCaptureRetakeCount, Number(attempt));
+        const noPhotoRes = {
+          detector: 'id_capture_gate',
+          version: '1.0.0',
+          score: config.detectors.idCapture.noPhotoScore,
+          passed: false,
+          severity: 'warning',
+          reasonCode: 'ID_PHOTO_NOT_FOUND',
+          message: 'No portrait photo detected inside the guided ID box — retake required',
+          suggestedAction: 'Click Request ID (Retake) and ask customer to align ID portrait inside the box',
+          evidence: {
+            challengeId,
+            requestId,
+            attempt,
+            canRetake: attempt < maxAttempts,
+          },
+          timestampMs: offsetMs,
+        };
+        await raiseSingleShotResult({ layer: 'document', mode: 'live' }, noPhotoRes, imageBuffer);
+        await store.saveDocumentCheck({
+          sessionId,
+          docType: 'unknown',
+          documentKey: null,
+          ocrFields: {},
+          checks: {
+            reasonCodes: [...idCaptureReasonCodes],
+            retakeCount: idCaptureRetakeCount,
+            idPhotoFound: false,
+          },
+        });
+        results.push(noPhotoRes);
+        return {
+          captured: false,
+          canRetake: attempt < maxAttempts,
+          attempt,
+          retakeCount: idCaptureRetakeCount,
+          reasonCode: 'ID_PHOTO_NOT_FOUND',
+          reasonCodes: [...idCaptureReasonCodes],
+          documentKey: null,
+          results,
+        };
+      }
+
+      // Step 3: Save matched high-res un-mirrored ID still and run OCR + data consistency + 1:1 match
+      const documentKey = await store.saveIdDocumentFile(sessionId, imageBuffer);
+      recordIdReasonCode('ID_CAPTURED');
+
+      const capturedEvent = {
+        detector: 'id_capture_gate',
+        version: '1.0.0',
+        score: 0,
+        passed: true,
+        severity: null,
+        reasonCode: 'ID_CAPTURED',
+        message: 'Guided ID still verified against live feed and captured cleanly',
+        suggestedAction: null,
+        evidence: { challengeId, requestId, attempt, retakeCount: idCaptureRetakeCount },
+        timestampMs: offsetMs,
+      };
+      await store.saveDefenseEvent(sessionId, 'document', 'live', capturedEvent).catch(() => {});
+
+      const docDet = registry.detectors.get('doc_ocr');
+      let docRes = null;
+      if (docDet) {
+        docRes = await docDet.analyze(ctx, {
+          kind: 'document',
+          data: { imageBuffer, rawText, claimedPan },
+          timestampMs: offsetMs,
+        });
+        results.push(docRes);
+        await raiseSingleShotResult(docDet, docRes, imageBuffer);
+
+        await store.saveDocumentCheck({
+          sessionId,
+          docType: docRes.evidence?.docType || 'unknown',
+          documentKey,
+          ocrFields: {
+            name: docRes.evidence?.name || null,
+            dob: docRes.evidence?.dob || null,
+            pan: docRes.evidence?.pan || null,
+            idLast4: docRes.evidence?.idLast4 || null,
+          },
+          checks: {
+            ...(docRes.evidence?.checks || {}),
+            retakeCount: idCaptureRetakeCount,
+            reasonCodes: [...idCaptureReasonCodes],
+            idPhotoFound: true,
+          },
+        });
+      } else {
+        await store.saveDocumentCheck({
+          sessionId,
+          docType: 'unknown',
+          documentKey,
+          ocrFields: {},
+          checks: {
+            retakeCount: idCaptureRetakeCount,
+            reasonCodes: [...idCaptureReasonCodes],
+            idPhotoFound: true,
+          },
+        });
+      }
+
+      const dataDet = registry.detectors.get('identity_data_match');
+      if (dataDet && docRes && s) {
+        const cmpRes = await dataDet.analyze(ctx, {
+          kind: 'identity_compare',
+          data: {
+            extracted: {
+              name: docRes.evidence?.name,
+              dob: docRes.evidence?.dob,
+              idLast4: docRes.evidence?.idLast4,
+            },
+            expected: {
+              name: s.kyc_name,
+              dob: s.kyc_dob,
+              idLast4: s.id_last4,
+            },
+          },
+          timestampMs: offsetMs,
+        });
+        results.push(cmpRes);
+        await raiseSingleShotResult(dataDet, cmpRes);
+      }
+
+      const faceDet = registry.detectors.get('face_match_1to1');
+      if (faceDet) {
+        const liveRefFrame = preIdLiveFaceFrame || latestGoodFrame;
+        let resolvedLiveEmb = liveEmbedding;
+        if (!resolvedLiveEmb && liveRefFrame) {
+          const ext = await extractEmbeddingFromRgb(
+            liveRefFrame.rgb,
+            liveRefFrame.width,
+            liveRefFrame.height,
+            liveRefFrame.box
+          );
+          resolvedLiveEmb = ext.embedding;
+        }
+        const idFaceBox = idFaces[0];
+        const idExt = await extractEmbeddingFromRgb(upRgb.rgb, upRgb.width, upRgb.height, idFaceBox);
+        const resolvedIdEmb = idExt.embedding;
+
+        if (resolvedLiveEmb) {
+          await store.saveFaceEmbedding({ sessionId, source: 'live', embedding: resolvedLiveEmb }).catch(() => {});
+        }
+        if (resolvedIdEmb) {
+          await store.saveFaceEmbedding({ sessionId, source: 'id_document', embedding: resolvedIdEmb }).catch(() => {});
+        }
+
+        const matchRes = await faceDet.analyze(ctx, {
+          kind: 'face_pair',
+          data: { liveEmbedding: resolvedLiveEmb, idEmbedding: resolvedIdEmb },
+          timestampMs: offsetMs,
+        });
+        results.push(matchRes);
+        await raiseSingleShotResult(faceDet, matchRes, imageBuffer);
+      }
+
+      return {
+        captured: true,
+        canRetake: false,
+        attempt,
+        retakeCount: idCaptureRetakeCount,
+        reasonCode: 'ID_CAPTURED',
+        reasonCodes: [...idCaptureReasonCodes],
+        documentKey,
+        results,
+      };
+    },
+
     /**
      * Phase 3: Capture ID document, run OCR + format check, name/DOB comparison,
-     * and 1:1 biometric face match against live video / provided live image.
+     * and 1:1 biometric face match against frozen pre-ID live video / provided live image.
      */
     async captureAndVerifyDocument({
       imageBuffer = null,
@@ -253,16 +568,17 @@ export function createSessionPipeline({
       const faceDet = registry.detectors.get('face_match_1to1');
       if (faceDet) {
         let resolvedLiveEmb = liveEmbedding;
+        const liveRefFrame = preIdLiveFaceFrame || latestGoodFrame;
         if (!resolvedLiveEmb && liveImageBuffer) {
           const liveRgb = decodeJpegToRgb(liveImageBuffer);
           const ext = await extractEmbeddingFromRgb(liveRgb.rgb, liveRgb.width, liveRgb.height);
           resolvedLiveEmb = ext.embedding;
-        } else if (!resolvedLiveEmb && latestGoodFrame) {
+        } else if (!resolvedLiveEmb && liveRefFrame) {
           const ext = await extractEmbeddingFromRgb(
-            latestGoodFrame.rgb,
-            latestGoodFrame.width,
-            latestGoodFrame.height,
-            latestGoodFrame.box
+            liveRefFrame.rgb,
+            liveRefFrame.width,
+            liveRefFrame.height,
+            liveRefFrame.box
           );
           resolvedLiveEmb = ext.embedding;
         }
@@ -271,8 +587,11 @@ export function createSessionPipeline({
         if (!resolvedIdEmb && imageBuffer) {
           try {
             const idRgb = decodeJpegToRgb(imageBuffer);
-            const ext = await extractEmbeddingFromRgb(idRgb.rgb, idRgb.width, idRgb.height);
-            resolvedIdEmb = ext.embedding;
+            const idFaces = await detectFacesOnRgb(idRgb.rgb, idRgb.width, idRgb.height);
+            if (idFaces.length > 0) {
+              const ext = await extractEmbeddingFromRgb(idRgb.rgb, idRgb.width, idRgb.height, idFaces[0]);
+              resolvedIdEmb = ext.embedding;
+            }
           } catch {}
         }
 
@@ -373,6 +692,8 @@ export function createSessionPipeline({
 
       collectedFrames.length = 0;
       latestGoodFrame = null;
+      latestRawFrame = null;
+      preIdLiveFaceFrame = null;
       return store.buildAndSaveReportSkeleton(sessionId, baseUrl);
     },
 
@@ -380,6 +701,8 @@ export function createSessionPipeline({
       sampler.close();
       collectedFrames.length = 0;
       latestGoodFrame = null;
+      latestRawFrame = null;
+      preIdLiveFaceFrame = null;
       clearActiveChallenge(sessionId);
       registry.detectors.get('webrtc_stats')?.clearSession?.(sessionId);
     },

@@ -18,6 +18,7 @@ import {
   evaluateScreenFlash,
   measureFaceRoiRgb,
 } from './detectors/livenessChallenges.js';
+import { evaluateIdBoxQuality } from './detectors/idCaptureGate.js';
 
 export const VALID_CHALLENGE_TYPES = [
   'head_pose',
@@ -25,6 +26,7 @@ export const VALID_CHALLENGE_TYPES = [
   'screen_flash',
   'read_digits',
   'hand_occlusion',
+  'id_capture',
 ];
 
 const HEAD_DIRECTIONS = ['left', 'right', 'up', 'down'];
@@ -71,6 +73,17 @@ function generateChallengePayload(type) {
   if (type === 'hand_occlusion') {
     return { prompt: 'Cover half of your face briefly with your hand, then remove it', token };
   }
+  if (type === 'id_capture') {
+    const cfg = defenseConfig.detectors.idCapture;
+    return {
+      requestId: crypto.randomBytes(8).toString('hex'),
+      box: cfg.box,
+      holdMs: cfg.autoCaptureHoldMs,
+      maxAttempts: cfg.maxAttempts,
+      prompt: 'Hold your ID inside the box',
+      token,
+    };
+  }
   return { token };
 }
 
@@ -111,6 +124,15 @@ function challengeFailureMeta(type, evalResult) {
         reasonCode: 'READ_DIGITS_FAILED',
         message: `Random digit speech challenge failed (${evalResult.reason})`,
         suggestedAction: 'Verify spoken digits live on audio before continuing',
+      };
+    case 'id_capture':
+      return {
+        detector: 'guided_id_capture',
+        version: '1.0.0',
+        score: 0.72,
+        reasonCode: evalResult.reasonCode || 'ID_NOT_IN_FRAME',
+        message: `Guided ID capture timed out (${evalResult.reasonCode || evalResult.reason || 'ID_NOT_IN_FRAME'})`,
+        suggestedAction: 'Request ID retake or capture manually when ID card is clearly inside the box',
       };
     default:
       return {
@@ -186,6 +208,10 @@ async function completeChallengeSuccess(sessionId, active, evalResult, response 
 }
 
 function evaluateActiveSamples(active) {
+  if (active.type === 'id_capture') {
+    return { passed: false, reason: active.lastQualityReason || 'WAITING_FOR_ID_UPLOAD' };
+  }
+
   if (active.type === 'head_pose') {
     return evaluateHeadPoseSequence(active.samples, active.payload.directions);
   }
@@ -209,19 +235,29 @@ function evaluateActiveSamples(active) {
  */
 export async function issueChallenge(
   sessionId,
-  { type = 'head_pose', ttlMs = defenseConfig.replay.challengeTtlMs, baseUrl = '' } = {}
+  { type = 'head_pose', ttlMs, attempt = 1, baseUrl = '' } = {}
 ) {
   if (!VALID_CHALLENGE_TYPES.includes(type)) {
     throw new Error(`Unsupported challenge type: ${type}`);
   }
+
+  const effectiveTtlMs =
+    typeof ttlMs === 'number'
+      ? ttlMs
+      : type === 'id_capture'
+      ? defenseConfig.detectors.idCapture.ttlMs
+      : defenseConfig.replay.challengeTtlMs;
 
   const existing = activeChallenges.get(sessionId);
   if (existing?.timer) clearTimeout(existing.timer);
 
   const challengeId = crypto.randomBytes(16).toString('hex');
   const payload = generateChallengePayload(type);
+  if (type === 'id_capture') {
+    payload.attempt = Math.max(1, Number(attempt) || 1);
+  }
   const now = new Date();
-  const expiresAt = new Date(now.getTime() + ttlMs);
+  const expiresAt = new Date(now.getTime() + effectiveTtlMs);
 
   await query(
     `INSERT INTO challenges (id, session_id, type, payload, issued_at, expires_at, used)
@@ -229,15 +265,34 @@ export async function issueChallenge(
     [challengeId, sessionId, type, JSON.stringify(payload), now, expiresAt]
   );
 
-  if (ttlMs > 0) {
+  if (type === 'id_capture') {
+    await getDefenseStore()
+      .saveDefenseEvent(sessionId, 'document', 'live', {
+        detector: 'guided_id_capture',
+        version: '1.0.0',
+        score: 0,
+        passed: true,
+        severity: 'info',
+        reasonCode: 'ID_CAPTURE_REQUESTED',
+        message: `Officer requested ID capture (attempt ${payload.attempt}/${payload.maxAttempts})`,
+        suggestedAction: null,
+        evidence: { challengeId, requestId: payload.requestId, attempt: payload.attempt, box: payload.box },
+        timestampMs: 0,
+      })
+      .catch(() => {});
+  }
+
+  if (effectiveTtlMs > 0) {
     const timer = setTimeout(async () => {
       const active = activeChallenges.get(sessionId);
       if (!active || active.challengeId !== challengeId) return;
       activeChallenges.delete(sessionId);
 
-      const evalResult = evaluateActiveSamples(active);
+      const evalResult =
+        type === 'id_capture'
+          ? { passed: false, reason: active.lastQualityReason || 'ID_NOT_IN_FRAME', reasonCode: active.lastQualityReason || 'ID_NOT_IN_FRAME' }
+          : evaluateActiveSamples(active);
       if (evalResult.passed) {
-        // e.g. screen_flash collected frames cleanly over the flash window
         await completeChallengeSuccess(sessionId, active, evalResult);
         return;
       }
@@ -255,7 +310,7 @@ export async function issueChallenge(
         payload,
         ...evalResult,
       });
-    }, ttlMs);
+    }, effectiveTtlMs);
     timer.unref?.();
 
     activeChallenges.set(sessionId, {
@@ -268,6 +323,10 @@ export async function issueChallenge(
       flashStartedAtMs: null,
       issuedFrameTs: null,
       lastTimestampMs: 0,
+      passStreakStartMs: null,
+      autoTriggered: false,
+      lastQualityReason: null,
+      lastHintSentAt: 0,
       samples: [],
       timer,
     });
@@ -289,6 +348,45 @@ export async function processFrameForChallenge(sessionId, { rgb, width, height, 
   if (active.issuedFrameTs === null) active.issuedFrameTs = timestampMs;
 
   const hasSingleFace = Array.isArray(faces) && faces.length === 1;
+
+  if (active.type === 'id_capture') {
+    const gate = await evaluateIdBoxQuality(rgb, width, height, active.payload.box);
+    active.lastQualityReason = gate.reasonCode;
+
+    const nowMs = Date.now();
+    if (nowMs - active.lastHintSentAt >= 400) {
+      active.lastHintSentAt = nowMs;
+      emitToSessionRoom(sessionId, 'defense:id_hint', {
+        challengeId: active.challengeId,
+        requestId: active.payload.requestId,
+        hint: gate.hint,
+      });
+      emitToOfficerRoom(sessionId, 'defense:challenge_result', {
+        challengeId: active.challengeId,
+        type: 'id_capture',
+        passed: null,
+        liveQualityReason: gate.reasonCode,
+        hint: gate.hint,
+        metrics: gate.metrics,
+      });
+    }
+
+    if (gate.passed) {
+      if (active.passStreakStartMs === null) active.passStreakStartMs = timestampMs;
+      const heldMs = timestampMs - active.passStreakStartMs;
+      if (heldMs >= (active.payload.holdMs || defenseConfig.detectors.idCapture.autoCaptureHoldMs) && !active.autoTriggered) {
+        active.autoTriggered = true;
+        emitToSessionRoom(sessionId, 'defense:id_auto_capture', {
+          challengeId: active.challengeId,
+          requestId: active.payload.requestId,
+          box: active.payload.box,
+        });
+      }
+    } else {
+      active.passStreakStartMs = null;
+    }
+    return { passed: false, reason: gate.reasonCode, gate };
+  }
 
   if (active.type === 'head_pose') {
     if (!hasSingleFace) return null;
@@ -330,6 +428,37 @@ export function clearActiveChallenge(sessionId) {
   const active = activeChallenges.get(sessionId);
   if (active?.timer) clearTimeout(active.timer);
   activeChallenges.delete(sessionId);
+}
+
+export async function markChallengeCompleted({
+  sessionId,
+  challengeId,
+  type = 'id_capture',
+  evalResult,
+  response = {},
+}) {
+  const active = activeChallenges.get(sessionId);
+  if (active?.challengeId === challengeId) {
+    if (active.timer) clearTimeout(active.timer);
+    activeChallenges.delete(sessionId);
+  }
+
+  const latencyMs = active ? Math.max(0, Date.now() - active.issuedAtMs) : 0;
+  const fullResult = { ...evalResult, latencyMs };
+
+  await query(
+    `UPDATE challenges SET used = TRUE, response = $3, result = $4, latency_ms = $5
+     WHERE id = $1 AND session_id = $2`,
+    [challengeId, sessionId, JSON.stringify(response), JSON.stringify(fullResult), latencyMs]
+  ).catch(() => {});
+
+  emitToSessionRoom(sessionId, 'defense:challenge_done', { challengeId });
+  emitToOfficerRoom(sessionId, 'defense:challenge_result', {
+    challengeId,
+    type,
+    ...fullResult,
+  });
+  return fullResult;
 }
 
 /**

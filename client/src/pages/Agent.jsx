@@ -189,6 +189,7 @@ function CallConsole({ auth, sessionId, onDone }) {
   const [asked, setAsked] = useState({});
   const [note, setNote] = useState('');
   const [defenseEnabled, setDefenseEnabled] = useState(false);
+  const [defenseBoxConfig, setDefenseBoxConfig] = useState(null);
   const [defenseAlerts, setDefenseAlerts] = useState([]);
   const [defenseReport, setDefenseReport] = useState(null);
   const [challengeStatus, setChallengeStatus] = useState(null);
@@ -247,6 +248,7 @@ function CallConsole({ auth, sessionId, onDone }) {
         const cfg = await api('/api/defense/config').catch(() => ({ enabled: false }));
         if (!cancelled && cfg?.enabled) {
           setDefenseEnabled(true);
+          if (cfg.idCapture?.box) setDefenseBoxConfig(cfg.idCapture.box);
           api(`/api/defense/sessions/${sessionId}/alerts`, { token: auth.token })
             .then((list) => !cancelled && Array.isArray(list) && setDefenseAlerts(list))
             .catch(() => {});
@@ -274,7 +276,23 @@ function CallConsole({ auth, sessionId, onDone }) {
           onCustomerLeft: () => setCustomerLeft(true),
           onDefenseAlert: upsertDefenseAlert,
           onDefenseReport: setDefenseReport,
-          onChallengeResult: setChallengeStatus,
+          onChallengeResult: (res) => {
+            setChallengeStatus(res);
+            if (res?.type === 'id_capture' && typeof res?.passed === 'boolean') {
+              if (res.idDocumentUrl || res.reasonCode) {
+                setIdCaptureResult((prev) => ({
+                  ...(prev || {}),
+                  idDocumentUrl: res.idDocumentUrl || prev?.idDocumentUrl || null,
+                  reasonCode: res.reasonCode,
+                  retakeCount: res.retakeCount,
+                  passed: res.passed,
+                }));
+              }
+              api(`/api/defense/sessions/${sessionId}/alerts`, { token: auth.token })
+                .then((list) => Array.isArray(list) && setDefenseAlerts(list))
+                .catch(() => {});
+            }
+          },
         });
         if (cancelled) {
           call?.close();
@@ -473,6 +491,24 @@ function CallConsole({ auth, sessionId, onDone }) {
                 <div className="video-main placeholder">
                   <div className="pulse-indicator" />
                   <p>Customer video will appear here when connected</p>
+                </div>
+              )}
+
+              {remote && challengeStatus?.type === 'id_capture' && challengeStatus?.passed == null && (
+                <div className="id-capture-overlay officer-overlay" aria-hidden="true">
+                  <div
+                    className="id-capture-box"
+                    style={{
+                      left: `${((challengeStatus?.payload?.box?.x1 ?? defenseBoxConfig?.x1 ?? 0.2) * 100).toFixed(2)}%`,
+                      top: `${((challengeStatus?.payload?.box?.y1 ?? defenseBoxConfig?.y1 ?? 0.165) * 100).toFixed(2)}%`,
+                      width: `${(((challengeStatus?.payload?.box?.x2 ?? defenseBoxConfig?.x2 ?? 0.8) - (challengeStatus?.payload?.box?.x1 ?? defenseBoxConfig?.x1 ?? 0.2)) * 100).toFixed(2)}%`,
+                      height: `${(((challengeStatus?.payload?.box?.y2 ?? defenseBoxConfig?.y2 ?? 0.835) - (challengeStatus?.payload?.box?.y1 ?? defenseBoxConfig?.y1 ?? 0.165)) * 100).toFixed(2)}%`,
+                    }}
+                  >
+                    <span className="id-capture-label">
+                      Guided ID Window ({challengeStatus?.payload?.attempt || 1}/{challengeStatus?.payload?.maxAttempts || 3})
+                    </span>
+                  </div>
                 </div>
               )}
 

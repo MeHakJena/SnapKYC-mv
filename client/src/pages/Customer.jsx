@@ -275,11 +275,81 @@ function CallStep({ saved, onFinished, onLeft, refresh }) {
   const [route, setRoute] = useState(null);
   const [challengePrompt, setChallengePrompt] = useState(null);
   const [flashColor, setFlashColor] = useState(null);
+  const [idRequest, setIdRequest] = useState(null);
+  const [idHint, setIdHint] = useState('');
+  const [idUploading, setIdUploading] = useState(false);
   const [error, setError] = useState('');
   const [isMuted, setIsMuted] = useState(false);
   const [isVideoOff, setIsVideoOff] = useState(false);
   const callRef = useRef(null);
   const seqRef = useRef(0);
+  const pipVideoRef = useRef(null);
+  const idVideoRef = useRef(null);
+  const activeIdRequestRef = useRef(null);
+  const capturedIdsRef = useRef(new Set());
+
+  const uploadGuidedIdCrop = useCallback(
+    async (req) => {
+      if (!req?.challengeId || capturedIdsRef.current.has(req.challengeId)) return;
+      const videoEl = idVideoRef.current || pipVideoRef.current;
+      if (!videoEl || !videoEl.videoWidth || !videoEl.videoHeight) return;
+      const nonce = saved.joinNonce || saved.nonce;
+      if (!nonce) return;
+
+      capturedIdsRef.current.add(req.challengeId);
+      setIdUploading(true);
+      setIdHint('Capturing ID…');
+      try {
+        const vw = videoEl.videoWidth;
+        const vh = videoEl.videoHeight;
+        const box = req.box || { x1: 0.2, y1: 0.165, x2: 0.8, y2: 0.835 };
+        const bx1 = Math.max(0, Math.floor((box.x1 ?? 0.2) * vw));
+        const by1 = Math.max(0, Math.floor((box.y1 ?? 0.165) * vh));
+        const bx2 = Math.min(vw, Math.ceil((box.x2 ?? 0.8) * vw));
+        const by2 = Math.min(vh, Math.ceil((box.y2 ?? 0.835) * vh));
+        const cw = Math.max(16, bx2 - bx1);
+        const ch = Math.max(16, by2 - by1);
+
+        // Capture full-resolution UN-MIRRORED crop directly from camera pixel buffer
+        const canvas = document.createElement('canvas');
+        canvas.width = cw;
+        canvas.height = ch;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(videoEl, bx1, by1, cw, ch, 0, 0, cw, ch);
+
+        const blob = await new Promise((resolve, reject) => {
+          canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('Capture failed'))), 'image/jpeg', 0.92);
+        });
+
+        seqRef.current += 1;
+        const form = new FormData();
+        form.append('file', blob, 'id_crop.jpg');
+        form.append('sessionId', saved.sessionId);
+        form.append('nonce', nonce);
+        form.append('seq', String(seqRef.current));
+        form.append('clientTs', String(Date.now()));
+        form.append('requestId', String(req.requestId || ''));
+
+        const res = await api(`/api/defense/sessions/${saved.sessionId}/id-capture/${req.challengeId}/upload`, {
+          method: 'POST',
+          secret: saved.secret,
+          form,
+        });
+        if (res?.hint) setIdHint(res.hint);
+        if (res?.captured) {
+          activeIdRequestRef.current = null;
+          setIdRequest(null);
+          setChallengePrompt(null);
+        }
+      } catch (err) {
+        capturedIdsRef.current.delete(req.challengeId);
+        setIdHint(err.message || 'Could not upload ID. Hold steady and try again.');
+      } finally {
+        setIdUploading(false);
+      }
+    },
+    [saved.sessionId, saved.secret, saved.joinNonce, saved.nonce]
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -331,13 +401,42 @@ function CallStep({ saved, onFinished, onLeft, refresh }) {
                 setTimeout(() => setFlashColor(col), i * stepMs);
               });
               setTimeout(() => setFlashColor(null), p.colors.length * stepMs + 150);
+            } else if (ch?.type === 'id_capture') {
+              const req = {
+                challengeId: ch.challengeId,
+                requestId: p.requestId,
+                box: p.box || { x1: 0.2, y1: 0.165, x2: 0.8, y2: 0.835 },
+                prompt: p.prompt || 'Hold your ID inside the box',
+                attempt: p.attempt || 1,
+                maxAttempts: p.maxAttempts || 3,
+              };
+              activeIdRequestRef.current = req;
+              setIdRequest(req);
+              setIdHint(req.prompt);
+              setChallengePrompt(req.prompt);
             } else {
               setChallengePrompt('Please follow the officer instructions.');
             }
           },
-          onChallengeDone: () => {
+          onIdHint: (ev) => {
+            if (activeIdRequestRef.current && ev?.challengeId === activeIdRequestRef.current.challengeId && ev.hint) {
+              setIdHint(ev.hint);
+            }
+          },
+          onIdAutoCapture: (ev) => {
+            const current = activeIdRequestRef.current;
+            if (current && (!ev?.challengeId || ev.challengeId === current.challengeId)) {
+              uploadGuidedIdCrop(current);
+            }
+          },
+          onChallengeDone: (ev) => {
             setChallengePrompt(null);
             setFlashColor(null);
+            if (!ev?.challengeId || activeIdRequestRef.current?.challengeId === ev.challengeId) {
+              activeIdRequestRef.current = null;
+              setIdRequest(null);
+              setIdHint('');
+            }
           },
         });
         if (cancelled) {
@@ -492,12 +591,42 @@ function CallStep({ saved, onFinished, onLeft, refresh }) {
           }}
         />
       )}
-      {challengePrompt && <div className="alert alert-ok">{challengePrompt}</div>}
+      {idRequest && (
+        <div className="alert alert-ok">
+          <strong>ID Capture:</strong> {idHint || idRequest.prompt || 'Hold your ID inside the box'}
+        </div>
+      )}
+      {!idRequest && challengePrompt && <div className="alert alert-ok">{challengePrompt}</div>}
       <div className={`status-line ${state === 'connected' ? 'ok' : ''}`}>
         {state === 'connected' && <span className="rec-dot" />} {message}
       </div>
       <div className="video-stage">
-        {remote ? (
+        {idRequest && local ? (
+          <div className="id-align-stage">
+            <StreamVideo stream={local} muted videoRef={idVideoRef} className="video-main id-unmirrored" />
+            <div className="id-capture-overlay" aria-hidden="true">
+              <div
+                className="id-capture-box"
+                style={{
+                  left: `${((idRequest.box?.x1 ?? 0.2) * 100).toFixed(2)}%`,
+                  top: `${((idRequest.box?.y1 ?? 0.165) * 100).toFixed(2)}%`,
+                  width: `${(((idRequest.box?.x2 ?? 0.8) - (idRequest.box?.x1 ?? 0.2)) * 100).toFixed(2)}%`,
+                  height: `${(((idRequest.box?.y2 ?? 0.835) - (idRequest.box?.y1 ?? 0.165)) * 100).toFixed(2)}%`,
+                }}
+              >
+                <span className="id-capture-label">{idHint || 'Hold your ID inside the box'}</span>
+              </div>
+            </div>
+            <button
+              type="button"
+              className="btn small primary id-manual-btn"
+              disabled={idUploading}
+              onClick={() => uploadGuidedIdCrop(idRequest)}
+            >
+              {idUploading ? 'Capturing…' : 'Capture ID now'}
+            </button>
+          </div>
+        ) : remote ? (
           <StreamVideo stream={remote} className="video-main" />
         ) : (
           <div className="video-main placeholder">
@@ -507,9 +636,9 @@ function CallStep({ saved, onFinished, onLeft, refresh }) {
           </div>
         )}
 
-        {local && (
+        {local && !idRequest && (
           <div className="video-pip-container">
-            <StreamVideo stream={local} muted mirrored className={`video-pip ${isVideoOff ? 'pip-hidden' : ''}`} />
+            <StreamVideo stream={local} muted mirrored videoRef={pipVideoRef} className={`video-pip ${isVideoOff ? 'pip-hidden' : ''}`} />
             {isVideoOff && (
               <div className="pip-video-off">
                 <span>📷 Camera Off</span>

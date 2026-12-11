@@ -228,14 +228,19 @@ export function createDefenseStore(deps = {}) {
       [sessionId]
     );
     return Promise.all(
-      rows.map(async (r) => ({
-        id: r.id,
-        docType: r.doc_type,
-        documentUrl: r.document_key ? await viewUrl(r.document_key, baseUrl) : null,
-        ocrFields: typeof r.ocr_fields === 'string' ? JSON.parse(r.ocr_fields) : r.ocr_fields,
-        checks: typeof r.checks === 'string' ? JSON.parse(r.checks) : r.checks,
-        createdAt: r.created_at,
-      }))
+      rows.map(async (r) => {
+        const parsedChecks = typeof r.checks === 'string' ? JSON.parse(r.checks) : r.checks || {};
+        return {
+          id: r.id,
+          docType: r.doc_type,
+          documentUrl: r.document_key ? await viewUrl(r.document_key, baseUrl) : null,
+          ocrFields: typeof r.ocr_fields === 'string' ? JSON.parse(r.ocr_fields) : r.ocr_fields,
+          checks: parsedChecks,
+          retakeCount: parsedChecks.retakeCount ?? 0,
+          reasonCodes: parsedChecks.reasonCodes || [],
+          createdAt: r.created_at,
+        };
+      })
     );
   }
 

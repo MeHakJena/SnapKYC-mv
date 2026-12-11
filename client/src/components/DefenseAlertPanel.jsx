@@ -33,12 +33,36 @@ export function DefenseAlertPanel({
   const [reason, setReason] = useState('');
   const [busyId, setBusyId] = useState(null);
   const [busyChallenge, setBusyChallenge] = useState(false);
+  const [busyIdRequest, setBusyIdRequest] = useState(false);
   const [challengeType, setChallengeType] = useState('head_pose');
+  const [idAttempt, setIdAttempt] = useState(1);
   const [busyCapture, setBusyCapture] = useState(false);
   const [busyPdf, setBusyPdf] = useState(false);
   const [error, setError] = useState('');
   const [showJson, setShowJson] = useState(false);
   const [showCheckTable, setShowCheckTable] = useState(false);
+
+  const maxIdAttempts = 3;
+  const idChallengeActive = challengeStatus?.type === 'id_capture' && challengeStatus?.passed == null;
+  const idNeedsRetake = challengeStatus?.type === 'id_capture' && challengeStatus?.passed === false;
+
+  async function requestGuidedId(nextAttempt) {
+    setBusyIdRequest(true);
+    setError('');
+    try {
+      const ch = await api(`/api/defense/sessions/${sessionId}/challenges`, {
+        method: 'POST',
+        token: staffToken,
+        body: { type: 'id_capture', attempt: nextAttempt },
+      });
+      setIdAttempt(nextAttempt);
+      onChallengeIssued?.(ch);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusyIdRequest(false);
+    }
+  }
 
   let maxSeverity = 'none';
   for (const a of alerts) {
@@ -158,12 +182,30 @@ export function DefenseAlertPanel({
                 </button>
               </div>
             )}
+            {canTriggerChallenge && (
+              <button
+                type="button"
+                className="btn small primary"
+                disabled={busyIdRequest || idChallengeActive || (idNeedsRetake && idAttempt >= maxIdAttempts)}
+                onClick={() => requestGuidedId(idNeedsRetake ? Math.min(maxIdAttempts, idAttempt + 1) : 1)}
+              >
+                {busyIdRequest
+                  ? 'Requesting ID…'
+                  : idChallengeActive
+                  ? `Waiting for ID (${idAttempt}/${maxIdAttempts})…`
+                  : idNeedsRetake
+                  ? idAttempt >= maxIdAttempts
+                    ? `Max retakes (${maxIdAttempts}) used`
+                    : `Request Retake (${idAttempt + 1}/${maxIdAttempts})`
+                  : 'Request ID'}
+              </button>
+            )}
             {onCaptureId && (
               <button
                 type="button"
                 className="btn small"
                 disabled={captureDisabled || busyCapture}
-                title={captureDisabled ? 'Wait for customer video to appear' : 'Capture customer ID card frame for OCR and 1:1 face match'}
+                title={captureDisabled ? 'Wait for customer video to appear' : 'Fallback manual ID snapshot from officer view'}
                 onClick={handleCaptureIdClick}
               >
                 {busyCapture ? 'Capturing ID…' : 'Capture ID'}
@@ -175,6 +217,7 @@ export function DefenseAlertPanel({
               {challengeStatus.passed === true && (
                 <span className="badge badge-approved">
                   {challengeStatus.type || 'Challenge'} passed
+                  {challengeStatus.reasonCode ? ` · ${challengeStatus.reasonCode}` : ''}
                   {typeof challengeStatus.latencyMs === 'number'
                     ? ` (${(challengeStatus.latencyMs / 1000).toFixed(1)}s)`
                     : ''}
@@ -185,7 +228,7 @@ export function DefenseAlertPanel({
               )}
               {challengeStatus.passed === false && (
                 <span className="badge badge-rejected">
-                  {challengeStatus.type || 'Challenge'} failed ({challengeStatus.reason})
+                  {challengeStatus.type || 'Challenge'} failed ({challengeStatus.reasonCode || challengeStatus.reason})
                   {typeof challengeStatus.correlation === 'number'
                     ? ` · corr ${challengeStatus.correlation}`
                     : ''}
@@ -427,7 +470,12 @@ export function DefenseAlertPanel({
               <strong>Identity &amp; Document Checks:</strong>{' '}
               {report.report.documentChecks.map((dc, i) => (
                 <span key={dc.id || i} className="muted">
-                  {dc.doc_type || dc.docType || 'ID'} ({dc.passed ? 'verified' : 'flagged'})
+                  {dc.doc_type || dc.docType || 'ID'} ({dc.passed ? 'verified' : 'flagged'}
+                  {typeof dc.retakeCount === 'number' ? `, retakes=${dc.retakeCount}` : ''}
+                  {Array.isArray(dc.reasonCodes) && dc.reasonCodes.length > 0
+                    ? `, codes=[${dc.reasonCodes.join(', ')}]`
+                    : ''}
+                  )
                   {i < report.report.documentChecks.length - 1 ? ', ' : ''}
                 </span>
               ))}
