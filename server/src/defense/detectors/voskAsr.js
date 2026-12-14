@@ -80,6 +80,7 @@ export async function transcribeAudioWithVosk(
     asrApiUrl = defenseConfig.detectors.readDigits.asrApiUrl,
     grammarWords = defenseConfig.detectors.readDigits.grammarWords,
     timeoutMs = defenseConfig.detectors.readDigits.asrTimeoutMs,
+    apiToken = defenseConfig.detectors.readDigits.apiToken,
     fetchImpl = fetch,
   } = {}
 ) {
@@ -98,9 +99,11 @@ export async function transcribeAudioWithVosk(
 
   try {
     const endpoint = `${asrApiUrl.replace(/\/+$/, '')}/transcribe`;
+    const headers = { 'Content-Type': 'application/json' };
+    if (apiToken) headers.Authorization = `Bearer ${apiToken}`;
     const resp = await fetchImpl(endpoint, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({
         pcmWavBase64: wavBuf.toString('base64'),
         grammar: [...(grammarWords || []), '[unk]'],

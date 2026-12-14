@@ -7,7 +7,7 @@
 import fs from 'node:fs';
 import * as ort from 'onnxruntime-node';
 import { defenseConfig } from '../../../config/defense.config.js';
-import { resizeRgb } from '../image.js';
+import { encodeRgbToJpeg, resizeRgb } from '../image.js';
 import { detectFacesOnRgb } from './faceCount.js';
 
 const sessionCache = new Map();
@@ -239,8 +239,35 @@ export async function initPassivePadModels(cfg = defenseConfig.detectors.passive
 }
 
 /**
+ * Call external FastAPI PAD endpoint when local ONNX weights are absent (e.g. Render free tier).
+ */
+async function runRemotePad(cfg, sample, faceBox, fetchImpl = fetch) {
+  const endpoint = `${cfg.apiUrl.replace(/\/+$/, '')}/pad`;
+  const jpeg = encodeRgbToJpeg(sample.rgb, sample.width, sample.height, 85);
+  const headers = { 'Content-Type': 'application/json' };
+  if (cfg.apiToken) headers.Authorization = `Bearer ${cfg.apiToken}`;
+
+  const resp = await fetchImpl(endpoint, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      imageBase64: jpeg.toString('base64'),
+      faceBox: faceBox ? { x1: faceBox.x1, y1: faceBox.y1, x2: faceBox.x2, y2: faceBox.y2 } : null,
+      variant: cfg.variant,
+    }),
+    signal: AbortSignal.timeout(cfg.apiTimeoutMs || 5000),
+  });
+  if (!resp.ok) throw new Error(`PAD HTTP ${resp.status}`);
+  const data = await resp.json();
+  if (!data?.ok || typeof data.score !== 'number') {
+    throw new Error(data?.error || 'PAD invalid remote response');
+  }
+  return data;
+}
+
+/**
  * Create the `passive_pad_minifasnet` Detector.
- * @param {{ model27Path?: string, model40Path?: string, mini128Path?: string, variant?: string, inferenceFn?: Function }} [opts]
+ * @param {{ model27Path?: string, model40Path?: string, mini128Path?: string, variant?: string, apiUrl?: string, apiTimeoutMs?: number, apiToken?: string, fetchImpl?: Function, inferenceFn?: Function }} [opts]
  * @returns {import('../types.js').Detector}
  */
 export function createPassivePadDetector(opts = {}) {
@@ -251,8 +278,12 @@ export function createPassivePadDetector(opts = {}) {
     ...(opts.model27Path ? { model27Path: opts.model27Path } : {}),
     ...(opts.model40Path ? { model40Path: opts.model40Path } : {}),
     ...(opts.mini128Path ? { mini128Path: opts.mini128Path } : {}),
+    ...(opts.apiUrl !== undefined ? { apiUrl: opts.apiUrl } : {}),
+    ...(opts.apiTimeoutMs ? { apiTimeoutMs: opts.apiTimeoutMs } : {}),
+    ...(opts.apiToken !== undefined ? { apiToken: opts.apiToken } : {}),
   };
   const inferenceFn = opts.inferenceFn;
+  const fetchImpl = opts.fetchImpl || fetch;
 
   return {
     name: 'passive_pad_minifasnet',
@@ -298,8 +329,9 @@ export function createPassivePadDetector(opts = {}) {
       const { session27, session40, session128 } = await initPassivePadModels(cfg);
       const hasMiniFas = Boolean(session27 || session40);
       const hasMini128 = Boolean(session128);
+      const useRemote = !hasMiniFas && !hasMini128 && Boolean(cfg.apiUrl);
 
-      if (!hasMiniFas && !hasMini128) {
+      if (!hasMiniFas && !hasMini128 && !useRemote) {
         return {
           detector: 'passive_pad_minifasnet',
           version: '2.0.0-STUB',
@@ -339,6 +371,48 @@ export function createPassivePadDetector(opts = {}) {
           evidence: { stub: false, faceFound: false },
           timestampMs,
         };
+      }
+
+      if (useRemote) {
+        try {
+          const remote = await runRemotePad(cfg, sample, faceBox, fetchImpl);
+          const finalScore = Number(Math.max(0, Math.min(1, remote.score)).toFixed(4));
+          const spoof = finalScore >= cfg.threshold;
+          return {
+            detector: 'passive_pad_minifasnet',
+            version: '2.0.0',
+            score: finalScore,
+            passed: !spoof,
+            severity: spoof ? 'critical' : null,
+            reasonCode: spoof ? 'PASSIVE_PAD_SPOOF' : 'PASSIVE_PAD_LIVE',
+            message: spoof
+              ? `Passive PAD (MiniFASNet remote) flagged possible spoof/replay (score=${finalScore})`
+              : `Passive PAD (MiniFASNet remote) live (score=${finalScore})`,
+            suggestedAction: spoof ? 'Trigger a screen-flash or closer/farther challenge to confirm liveness' : null,
+            evidence: {
+              stub: false,
+              remote: true,
+              variant: cfg.variant,
+              threshold: cfg.threshold,
+              minifasScore: remote.minifasScore ?? finalScore,
+              ...(remote.mini128Score != null ? { mini128Score: remote.mini128Score } : {}),
+            },
+            timestampMs,
+          };
+        } catch (err) {
+          return {
+            detector: 'passive_pad_minifasnet',
+            version: '2.0.0-STUB',
+            score: cfg.stubClearScore,
+            passed: true,
+            severity: null,
+            reasonCode: 'STUB_PAD_UNAVAILABLE',
+            message: `[STUB] Remote Passive PAD unavailable (${err.message})`,
+            suggestedAction: null,
+            evidence: { stub: true, status: 'not_evaluated', remoteError: err.message },
+            timestampMs,
+          };
+        }
       }
 
       const branches = [];

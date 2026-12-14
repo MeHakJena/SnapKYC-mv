@@ -122,10 +122,19 @@ export async function initDefense() {
       padRes?.session128 ? 'mini128' : null,
       dfRes?.session ? 'effb4' : null,
     ].filter(Boolean);
+    const remoteModels = [
+      !(padRes?.session27 || padRes?.session40 || padRes?.session128) && defenseConfig.detectors.passivePad.apiUrl
+        ? 'pad'
+        : null,
+      !dfRes?.session && defenseConfig.detectors.deepfakeLive.apiUrl ? 'deepfake' : null,
+      defenseConfig.detectors.readDigits.asrProvider === 'vosk' && defenseConfig.detectors.readDigits.asrApiUrl
+        ? 'asr'
+        : null,
+    ].filter(Boolean);
     coldStartMs = Date.now() - t0;
     initialized = true;
     console.log(
-      `[defense] Ready (face_count=${faceRes.loadMs}ms, local=${localModels.length ? localModels.join('+') : 'none'}, lazy=head_pose+face_match)`
+      `[defense] Ready (face_count=${faceRes.loadMs}ms, local=${localModels.length ? localModels.join('+') : 'none'}, remote=${remoteModels.length ? remoteModels.join('+') : 'none'}, lazy=head_pose+face_match)`
     );
   } catch (err) {
     console.error('[defense] Failed to initialize ONNX models:', err.message);

@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from 'supertest';
 import { initDb } from '../../src/db.js';
 import { config } from '../../src/config.js';
+import { defenseConfig } from '../../config/defense.config.js';
 import { createApp } from '../../src/app.js';
 import { createPassivePadDetector } from '../../src/defense/detectors/passivePad.js';
 import { createScreenReplayDetector } from '../../src/defense/detectors/screenReplay.js';
@@ -223,15 +224,18 @@ describe('Phase 4 unit tests — Liveness challenges (closer/farther, screen-fla
 describe('Phase 4 HTTP E2E acceptance (all 5 challenge types + officer-only alerts + report)', () => {
   let app;
   const origDefense = config.defenseEnabled;
+  const origAsrProvider = defenseConfig.detectors.readDigits.asrProvider;
 
   beforeAll(async () => {
     await initDb();
     app = createApp();
     config.defenseEnabled = true;
+    defenseConfig.detectors.readDigits.asrProvider = 'stub';
   });
 
   afterAll(() => {
     config.defenseEnabled = origDefense;
+    defenseConfig.detectors.readDigits.asrProvider = origAsrProvider;
   });
 
   it('issues Phase 4 challenges, records results/failures to officer only, and persists them in report', async () => {

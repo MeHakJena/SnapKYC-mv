@@ -1,0 +1,6 @@
+fastapi>=0.115.0
+uvicorn[standard]>=0.30.0
+onnxruntime>=1.19.0
+numpy>=1.26.0,<2.3.0
+pillow>=10.0.0
+vosk>=0.3.45

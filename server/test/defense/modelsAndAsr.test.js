@@ -222,3 +222,139 @@ describe('Risk engine: treats remaining STUB results as not_evaluated instead of
     expect(risk.featureContributions.map((f) => f.feature)).toEqual(['face_count']);
   });
 });
+
+describe('Remote ML HTTP inference fallbacks (Free-Tier Split)', () => {
+  it('routes PAD, deepfake live/batch, and Vosk ASR to remote HTTP endpoints with optional Bearer token', async () => {
+    const face = { x1: 0.25, y1: 0.2, x2: 0.75, y2: 0.8 };
+    const rgb = makeTestRgb(160, 120);
+    const seenAuth = [];
+    const seenUrls = [];
+
+    const mockFetch = async (url, opts) => {
+      seenUrls.push(url);
+      seenAuth.push(opts.headers?.Authorization);
+      const body = JSON.parse(opts.body);
+      if (url.endsWith('/pad')) {
+        expect(body.faceBox).toEqual(face);
+        expect(typeof body.imageBase64).toBe('string');
+        return { ok: true, json: async () => ({ ok: true, score: 0.82, minifasScore: 0.82 }) };
+      }
+      if (url.endsWith('/deepfake')) {
+        expect(body.faceBox).toEqual(face);
+        return { ok: true, json: async () => ({ ok: true, score: 0.77 }) };
+      }
+      if (url.endsWith('/deepfake/batch')) {
+        expect(body.frames.length).toBe(2);
+        return { ok: true, json: async () => ({ ok: true, scores: [0.71, 0.79] }) };
+      }
+      if (url.endsWith('/transcribe')) {
+        return { ok: true, json: async () => ({ ok: true, transcript: 'one two three four' }) };
+      }
+      throw new Error(`Unexpected URL ${url}`);
+    };
+
+    const missing = '/tmp/nonexistent-snapkyc-model.onnx';
+    const padDet = createPassivePadDetector({
+      model27Path: missing,
+      model40Path: missing,
+      mini128Path: missing,
+      apiUrl: 'https://example.hf.space/',
+      apiToken: 'secret-tok',
+      fetchImpl: mockFetch,
+    });
+    const padRes = await padDet.analyze(
+      { sessionId: 's-rem' },
+      { kind: 'frame', rgb, width: 160, height: 120, faces: [face], timestampMs: 100 }
+    );
+    expect(padRes.passed).toBe(false);
+    expect(padRes.reasonCode).toBe('PASSIVE_PAD_SPOOF');
+    expect(padRes.evidence.remote).toBe(true);
+    expect(padRes.evidence.stub).toBe(false);
+
+    const dfLiveDet = createDeepfakeLiveEffB4Detector({
+      modelPath: missing,
+      apiUrl: 'https://example.hf.space',
+      apiToken: 'secret-tok',
+      fetchImpl: mockFetch,
+    });
+    const dfLiveRes = await dfLiveDet.analyze(
+      { sessionId: 's-rem' },
+      { kind: 'frame', rgb, width: 160, height: 120, faces: [face], timestampMs: 200 }
+    );
+    expect(dfLiveRes.passed).toBe(false);
+    expect(dfLiveRes.reasonCode).toBe('DEEPFAKE_LIVE_DETECTED');
+    expect(dfLiveRes.evidence.remote).toBe(true);
+
+    const dfPostDet = createDeepfakePostCallEffB4Detector({
+      modelPath: missing,
+      apiUrl: 'https://example.hf.space',
+      apiToken: 'secret-tok',
+      fetchImpl: mockFetch,
+    });
+    const dfPostRes = await dfPostDet.analyze(
+      { sessionId: 's-rem' },
+      {
+        kind: 'frame_sequence',
+        timestampMs: 300,
+        data: {
+          frames: [
+            { rgb, width: 160, height: 120, box: face },
+            { rgb, width: 160, height: 120, box: face },
+          ],
+        },
+      }
+    );
+    expect(dfPostRes.passed).toBe(false);
+    expect(dfPostRes.reasonCode).toBe('DEEPFAKE_POSTCALL_DETECTED');
+    expect(dfPostRes.evidence.remote).toBe(true);
+    expect(dfPostRes.score).toBeCloseTo(0.75, 2);
+
+    const wav = makeSilence16kWav();
+    const asrRes = await transcribeAudioWithVosk(wav.toString('base64'), {
+      mimeType: 'audio/wav',
+      asrApiUrl: 'https://example.hf.space',
+      apiToken: 'secret-tok',
+      fetchImpl: mockFetch,
+    });
+    expect(asrRes.ok).toBe(true);
+    expect(seenUrls).toEqual([
+      'https://example.hf.space/pad',
+      'https://example.hf.space/deepfake',
+      'https://example.hf.space/deepfake/batch',
+      'https://example.hf.space/transcribe',
+    ]);
+    expect(seenAuth.every((a) => a === 'Bearer secret-tok')).toBe(true);
+  });
+
+  it('degrades remote PAD and deepfake HTTP failures safely to not_evaluated stubs', async () => {
+    const face = { x1: 0.25, y1: 0.2, x2: 0.75, y2: 0.8 };
+    const rgb = makeTestRgb(160, 120);
+    const missing = '/tmp/nonexistent-snapkyc-model.onnx';
+    const failFetch = async () => ({ ok: false, status: 503 });
+
+    const padDet = createPassivePadDetector({
+      model27Path: missing,
+      model40Path: missing,
+      apiUrl: 'https://example.hf.space',
+      fetchImpl: failFetch,
+    });
+    const padOut = await padDet.analyze(
+      { sessionId: 's-down' },
+      { kind: 'frame', rgb, width: 160, height: 120, faces: [face], timestampMs: 10 }
+    );
+    expect(padOut.evidence.stub).toBe(true);
+    expect(padOut.evidence.status).toBe('not_evaluated');
+
+    const dfPostDet = createDeepfakePostCallEffB4Detector({
+      modelPath: missing,
+      apiUrl: 'https://example.hf.space',
+      fetchImpl: failFetch,
+    });
+    const dfOut = await dfPostDet.analyze(
+      { sessionId: 's-down' },
+      { kind: 'frame_sequence', timestampMs: 20, data: { frames: [{ rgb, width: 160, height: 120, box: face }] } }
+    );
+    expect(dfOut.evidence.stub).toBe(true);
+    expect(dfOut.evidence.status).toBe('not_evaluated');
+  });
+});

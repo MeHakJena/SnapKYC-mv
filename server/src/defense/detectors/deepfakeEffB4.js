@@ -7,7 +7,7 @@
 import fs from 'node:fs';
 import * as ort from 'onnxruntime-node';
 import { defenseConfig } from '../../../config/defense.config.js';
-import { resizeRgb } from '../image.js';
+import { encodeRgbToJpeg, resizeRgb } from '../image.js';
 import { detectFacesOnRgb } from './faceCount.js';
 
 const sessionCache = new Map();
@@ -110,11 +110,66 @@ export async function initDeepfakeEffB4Model(
   return { session, loadMs: Date.now() - start };
 }
 
+async function runRemoteDeepfakeSingle(cfg, rgb, width, height, faceBox, fetchImpl = fetch) {
+  const endpoint = `${cfg.apiUrl.replace(/\/+$/, '')}/deepfake`;
+  const jpeg = encodeRgbToJpeg(rgb, width, height, 85);
+  const headers = { 'Content-Type': 'application/json' };
+  if (cfg.apiToken) headers.Authorization = `Bearer ${cfg.apiToken}`;
+
+  const resp = await fetchImpl(endpoint, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      imageBase64: jpeg.toString('base64'),
+      faceBox: faceBox ? { x1: faceBox.x1, y1: faceBox.y1, x2: faceBox.x2, y2: faceBox.y2 } : null,
+    }),
+    signal: AbortSignal.timeout(cfg.apiTimeoutMs || 5000),
+  });
+  if (!resp.ok) throw new Error(`Deepfake HTTP ${resp.status}`);
+  const data = await resp.json();
+  if (!data?.ok || typeof data.score !== 'number') {
+    throw new Error(data?.error || 'Deepfake invalid remote response');
+  }
+  return Number(Math.max(0, Math.min(1, data.score)).toFixed(4));
+}
+
+async function runRemoteDeepfakeBatch(cfg, framePayloads, fetchImpl = fetch) {
+  const endpoint = `${cfg.apiUrl.replace(/\/+$/, '')}/deepfake/batch`;
+  const headers = { 'Content-Type': 'application/json' };
+  if (cfg.apiToken) headers.Authorization = `Bearer ${cfg.apiToken}`;
+
+  const resp = await fetchImpl(endpoint, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ frames: framePayloads }),
+    signal: AbortSignal.timeout(cfg.apiTimeoutMs || 15000),
+  });
+  if (!resp.ok) throw new Error(`Deepfake batch HTTP ${resp.status}`);
+  const data = await resp.json();
+  if (!data?.ok || !Array.isArray(data.scores)) {
+    throw new Error(data?.error || 'Deepfake batch invalid remote response');
+  }
+  return data.scores.map((s) => Number(Math.max(0, Math.min(1, Number(s))).toFixed(4)));
+}
+
 /**
  * Live sampled-frame EfficientNet-B4 deepfake detector (`deepfake_live_effb4`).
  */
-export function createDeepfakeLiveEffB4Detector({ modelPath, inferenceFn } = {}) {
-  const cfg = defenseConfig.detectors.deepfakeLive;
+export function createDeepfakeLiveEffB4Detector({
+  modelPath,
+  apiUrl,
+  apiTimeoutMs,
+  apiToken,
+  fetchImpl = fetch,
+  inferenceFn,
+} = {}) {
+  const baseCfg = defenseConfig.detectors.deepfakeLive;
+  const cfg = {
+    ...baseCfg,
+    ...(apiUrl !== undefined ? { apiUrl } : {}),
+    ...(apiTimeoutMs ? { apiTimeoutMs } : {}),
+    ...(apiToken !== undefined ? { apiToken } : {}),
+  };
   const resolvedPath = modelPath || cfg.modelPath || '';
 
   return {
@@ -160,7 +215,8 @@ export function createDeepfakeLiveEffB4Detector({ modelPath, inferenceFn } = {})
       }
 
       const session = await getOrLoadSession(resolvedPath, cfg.intraOpNumThreads);
-      if (!session) {
+      const useRemote = !session && Boolean(cfg.apiUrl);
+      if (!session && !useRemote) {
         return {
           detector: 'deepfake_live_effb4',
           version: '2.0.0-STUB',
@@ -197,7 +253,28 @@ export function createDeepfakeLiveEffB4Detector({ modelPath, inferenceFn } = {})
         };
       }
 
-      const score = await runEffB4Inference(session, sample.rgb, sample.width, sample.height, faceBox, cfg);
+      let score;
+      if (useRemote) {
+        try {
+          score = await runRemoteDeepfakeSingle(cfg, sample.rgb, sample.width, sample.height, faceBox, fetchImpl);
+        } catch (err) {
+          return {
+            detector: 'deepfake_live_effb4',
+            version: '2.0.0-STUB',
+            score: cfg.stubClearScore,
+            passed: true,
+            severity: null,
+            reasonCode: 'STUB_DEEPFAKE_LIVE_UNAVAILABLE',
+            message: `[STUB] Remote DeepfakeBench EfficientNet-B4 unavailable (${err.message})`,
+            suggestedAction: null,
+            evidence: { stub: true, status: 'not_evaluated', remoteError: err.message },
+            timestampMs,
+          };
+        }
+      } else {
+        score = await runEffB4Inference(session, sample.rgb, sample.width, sample.height, faceBox, cfg);
+      }
+
       const flagged = score >= cfg.threshold;
       return {
         detector: 'deepfake_live_effb4',
@@ -212,7 +289,7 @@ export function createDeepfakeLiveEffB4Detector({ modelPath, inferenceFn } = {})
         suggestedAction: flagged
           ? 'Trigger Hand Occlusion or Head-Pose challenge to stress-test face synthesis'
           : null,
-        evidence: { stub: false, threshold: cfg.threshold },
+        evidence: { stub: false, ...(useRemote ? { remote: true } : {}), threshold: cfg.threshold },
         timestampMs,
       };
     },
@@ -222,8 +299,21 @@ export function createDeepfakeLiveEffB4Detector({ modelPath, inferenceFn } = {})
 /**
  * Post-call keyframe sequence EfficientNet-B4 deepfake detector (`deepfake_postcall_effb4`).
  */
-export function createDeepfakePostCallEffB4Detector({ modelPath, inferenceFn } = {}) {
-  const cfg = defenseConfig.detectors.deepfakePostCall;
+export function createDeepfakePostCallEffB4Detector({
+  modelPath,
+  apiUrl,
+  apiTimeoutMs,
+  apiToken,
+  fetchImpl = fetch,
+  inferenceFn,
+} = {}) {
+  const baseCfg = defenseConfig.detectors.deepfakePostCall;
+  const cfg = {
+    ...baseCfg,
+    ...(apiUrl !== undefined ? { apiUrl } : {}),
+    ...(apiTimeoutMs ? { apiTimeoutMs } : {}),
+    ...(apiToken !== undefined ? { apiToken } : {}),
+  };
   const resolvedPath = modelPath || cfg.frameClassifierModelPath || '';
 
   return {
@@ -266,7 +356,8 @@ export function createDeepfakePostCallEffB4Detector({ modelPath, inferenceFn } =
       }
 
       const session = await getOrLoadSession(resolvedPath, cfg.intraOpNumThreads);
-      if (!session || frames.length === 0) {
+      const useRemote = !session && Boolean(cfg.apiUrl);
+      if ((!session && !useRemote) || frames.length === 0) {
         return {
           detector: 'deepfake_postcall_effb4',
           version: '2.0.0-STUB',
@@ -274,9 +365,10 @@ export function createDeepfakePostCallEffB4Detector({ modelPath, inferenceFn } =
           passed: true,
           severity: null,
           reasonCode: 'STUB_DEEPFAKE_FRAME_UNAVAILABLE',
-          message: session
-            ? `[STUB] No frames collected for post-call EfficientNet-B4`
-            : `[STUB] DeepfakeBench EfficientNet-B4 ONNX not exported yet (analyzed 0/${frames.length} frames)`,
+          message:
+            session || useRemote
+              ? `[STUB] No frames collected for post-call EfficientNet-B4`
+              : `[STUB] DeepfakeBench EfficientNet-B4 ONNX not exported yet (analyzed 0/${frames.length} frames)`,
           suggestedAction: null,
           evidence: {
             stub: true,
@@ -288,7 +380,7 @@ export function createDeepfakePostCallEffB4Detector({ modelPath, inferenceFn } =
         };
       }
 
-      const scores = [];
+      const validFrames = [];
       for (const f of frames.slice(0, 32)) {
         if (!f?.rgb || f.width < 16 || f.height < 16) continue;
         let box = f.box || null;
@@ -299,8 +391,56 @@ export function createDeepfakePostCallEffB4Detector({ modelPath, inferenceFn } =
           } catch {}
         }
         if (!box) continue;
-        const s = await runEffB4Inference(session, f.rgb, f.width, f.height, box, cfg);
-        scores.push(s);
+        validFrames.push({ rgb: f.rgb, width: f.width, height: f.height, box });
+      }
+
+      if (validFrames.length === 0) {
+        return {
+          detector: 'deepfake_postcall_effb4',
+          version: '2.0.0',
+          score: 0,
+          passed: true,
+          severity: null,
+          reasonCode: 'DEEPFAKE_POSTCALL_NO_FACE',
+          message: 'Post-call EfficientNet-B4 skipped (no face detected in keyframes)',
+          suggestedAction: null,
+          evidence: { stub: false, framesAnalyzed: 0 },
+          timestampMs,
+        };
+      }
+
+      let scores;
+      if (useRemote) {
+        try {
+          const payloads = validFrames.map((vf) => ({
+            imageBase64: encodeRgbToJpeg(vf.rgb, vf.width, vf.height, 85).toString('base64'),
+            faceBox: { x1: vf.box.x1, y1: vf.box.y1, x2: vf.box.x2, y2: vf.box.y2 },
+          }));
+          scores = await runRemoteDeepfakeBatch(cfg, payloads, fetchImpl);
+        } catch (err) {
+          return {
+            detector: 'deepfake_postcall_effb4',
+            version: '2.0.0-STUB',
+            score: 0.04,
+            passed: true,
+            severity: null,
+            reasonCode: 'STUB_DEEPFAKE_FRAME_UNAVAILABLE',
+            message: `[STUB] Remote post-call EfficientNet-B4 unavailable (${err.message})`,
+            suggestedAction: null,
+            evidence: {
+              stub: true,
+              status: 'not_evaluated',
+              framesAnalyzed: validFrames.length,
+              remoteError: err.message,
+            },
+            timestampMs,
+          };
+        }
+      } else {
+        scores = [];
+        for (const vf of validFrames) {
+          scores.push(await runEffB4Inference(session, vf.rgb, vf.width, vf.height, vf.box, cfg));
+        }
       }
 
       if (scores.length === 0) {
@@ -334,6 +474,7 @@ export function createDeepfakePostCallEffB4Detector({ modelPath, inferenceFn } =
         suggestedAction: flagged ? 'Reject session — post-call deepfake classifier exceeded threshold' : null,
         evidence: {
           stub: false,
+          ...(useRemote ? { remote: true } : {}),
           framesAnalyzed: scores.length,
           meanScore,
           maxScore,

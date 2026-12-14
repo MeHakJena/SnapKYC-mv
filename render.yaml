@@ -38,3 +38,23 @@ services:
         sync: false
       - key: METERED_API_KEY
         sync: false
+      - key: DEFENSE_LAYER_ENABLED
+        value: "true"
+      - key: DEFENSE_PAD_VARIANT
+        value: minifasnet
+      - key: DEFENSE_ASR_PROVIDER
+        value: vosk
+      - key: PAD_API_URL
+        sync: false
+      - key: DEEPFAKE_API_URL
+        sync: false
+      - key: ASR_API_URL
+        sync: false
+      - key: ML_API_TOKEN
+        sync: false
+      - key: LIVEKIT_URL
+        sync: false
+      - key: LIVEKIT_API_KEY
+        sync: false
+      - key: LIVEKIT_API_SECRET
+        sync: false

@@ -128,6 +128,9 @@ export const defenseConfig = {
 
     passivePad: {
       variant: process.env.DEFENSE_PAD_VARIANT || 'minifasnet', // 'minifasnet' | 'mini128' | 'both'
+      apiUrl: process.env.PAD_API_URL || '',
+      apiTimeoutMs: Number(process.env.PAD_API_TIMEOUT_MS || 5000),
+      apiToken: process.env.ML_API_TOKEN || '',
       modelPath: process.env.DEFENSE_PAD_MODEL_PATH || '',
       model27Path:
         process.env.DEFENSE_PAD_27_MODEL_PATH ||
@@ -176,6 +179,7 @@ export const defenseConfig = {
       asrProvider: process.env.DEFENSE_ASR_PROVIDER || 'stub', // 'vosk' | 'stub'
       asrApiUrl: process.env.ASR_API_URL || 'http://127.0.0.1:5055',
       asrTimeoutMs: Number(process.env.ASR_TIMEOUT_MS || 8000),
+      apiToken: process.env.ML_API_TOKEN || '',
       grammarWords: ['zero', 'oh', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine'],
       failScore: 0.9,
     },
@@ -188,6 +192,9 @@ export const defenseConfig = {
     },
 
     deepfakeLive: {
+      apiUrl: process.env.DEEPFAKE_API_URL || '',
+      apiTimeoutMs: Number(process.env.DEEPFAKE_API_TIMEOUT_MS || 5000),
+      apiToken: process.env.ML_API_TOKEN || '',
       modelPath:
         process.env.DEFENSE_DEEPFAKE_LIVE_MODEL_PATH ||
         process.env.DEFENSE_DEEPFAKE_EFFB4_MODEL_PATH ||
@@ -202,6 +209,9 @@ export const defenseConfig = {
     },
 
     deepfakePostCall: {
+      apiUrl: process.env.DEEPFAKE_API_URL || '',
+      apiTimeoutMs: Number(process.env.DEEPFAKE_API_TIMEOUT_MS || 15000),
+      apiToken: process.env.ML_API_TOKEN || '',
       frameClassifierModelPath:
         process.env.DEFENSE_DEEPFAKE_FRAME_MODEL_PATH ||
         process.env.DEFENSE_DEEPFAKE_EFFB4_MODEL_PATH ||
