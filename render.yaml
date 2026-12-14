@@ -6,7 +6,7 @@ services:
     name: snapkyc-video
     runtime: node
     plan: free
-    buildCommand: npm run build
+    buildCommand: npm run build && npm run fetch:pad
     startCommand: npm start
     healthCheckPath: /api/health
     envVars:
@@ -43,7 +43,7 @@ services:
       - key: DEFENSE_PAD_VARIANT
         value: minifasnet
       - key: DEFENSE_ASR_PROVIDER
-        value: vosk
+        value: stub
       - key: PAD_API_URL
         sync: false
       - key: DEEPFAKE_API_URL

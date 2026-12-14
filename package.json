@@ -8,6 +8,7 @@
     "dev:client": "npm --prefix client run dev",
     "test": "npm --prefix server test",
     "build": "npm --prefix server ci && npm --prefix client ci --include=dev && npm --prefix client run build",
+    "fetch:pad": "node server/scripts/fetchRenderPadModels.mjs",
     "start": "npm --prefix server start"
   }
 }

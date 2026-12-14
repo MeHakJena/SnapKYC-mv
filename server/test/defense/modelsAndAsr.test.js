@@ -13,6 +13,7 @@ import {
 import { transcribeAudioWithVosk } from '../../src/defense/detectors/voskAsr.js';
 import { evaluateReadDigits } from '../../src/defense/detectors/livenessChallenges.js';
 import { buildCheckTable, evaluateSessionRisk } from '../../src/defense/riskEngine.js';
+import { ensureRenderPadModels, sha256Buffer } from '../../scripts/fetchRenderPadModels.mjs';
 
 function makeTestRgb(w = 160, h = 120) {
   const buf = Buffer.alloc(w * h * 3);
@@ -356,5 +357,40 @@ describe('Remote ML HTTP inference fallbacks (Free-Tier Split)', () => {
     );
     expect(dfOut.evidence.stub).toBe(true);
     expect(dfOut.evidence.status).toBe('not_evaluated');
+  });
+
+  it('fetches and SHA-256 verifies tiny Apache-2.0 MiniFASNet PAD models idempotently', async () => {
+    const fs = await import('node:fs/promises');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'snapkyc-pad-fetch-'));
+    try {
+      const payload = Buffer.from('mock-minifas-onnx-bytes');
+      const models = [{ filename: 'tiny_pad.onnx', url: 'https://example.invalid/tiny_pad.onnx', sha256: sha256Buffer(payload) }];
+      let fetches = 0;
+      const mockFetch = async () => {
+        fetches++;
+        return { ok: true, arrayBuffer: async () => payload };
+      };
+
+      const first = await ensureRenderPadModels({ destDir: tmpDir, models, fetchImpl: mockFetch });
+      expect(first[0]).toMatchObject({ filename: 'tiny_pad.onnx', status: 'downloaded' });
+      expect(fetches).toBe(1);
+
+      // Second run uses cached file without re-downloading
+      const second = await ensureRenderPadModels({ destDir: tmpDir, models, fetchImpl: mockFetch });
+      expect(second[0]).toMatchObject({ filename: 'tiny_pad.onnx', status: 'cached' });
+      expect(fetches).toBe(1);
+
+      // Corrupt hash fails cleanly without throwing
+      const bad = await ensureRenderPadModels({
+        destDir: tmpDir,
+        models: [{ filename: 'bad.onnx', url: 'https://example.invalid/bad.onnx', sha256: 'deadbeef' }],
+        fetchImpl: mockFetch,
+      });
+      expect(bad[0].status).toBe('failed');
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
   });
 });
